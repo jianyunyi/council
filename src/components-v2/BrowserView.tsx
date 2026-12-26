@@ -1,0 +1,753 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  RotateCw,
+  Plus,
+  X,
+  Lock,
+  Globe,
+  ExternalLink,
+  Bookmark,
+  BookmarkCheck,
+  Monitor,
+  Tablet,
+  Smartphone,
+  MessageSquarePlus,
+  Home,
+  Terminal,
+  ShieldCheck,
+  Search,
+  Copy,
+  Check,
+  AlertCircle,
+} from 'lucide-react';
+import { AgentMember } from '../types/council';
+import { ModelBadgeIcon } from './ModelIcons';
+
+interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  history: string[];
+  historyIndex: number;
+}
+
+interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  note?: string;
+}
+
+interface BrowserViewProps {
+  agents: AgentMember[];
+  onSendToChat: (url: string, title: string) => void;
+  onOpenSandbox: (agentId: string) => void;
+}
+
+type ViewportMode = 'desktop' | 'tablet' | 'mobile';
+
+const BOOKMARKS_KEY = 'ai-council-browser-bookmarks-v1';
+
+const DEFAULT_BOOKMARKS: BrowserBookmark[] = [
+  {
+    id: 'bm-home',
+    title: '起始页',
+    url: 'council://home',
+    note: '快捷导航与沙盒预览',
+  },
+  {
+    id: 'bm-wiki',
+    title: 'Wikipedia',
+    url: 'https://en.wikipedia.org/wiki/Multi-agent_system',
+    note: '多智能体系统词条',
+  },
+  {
+    id: 'bm-example',
+    title: 'Example',
+    url: 'https://example.com',
+    note: 'HTTP 测试页面',
+  },
+  {
+    id: 'bm-osm',
+    title: 'OpenStreetMap',
+    url: 'https://www.openstreetmap.org/export/embed.html',
+    note: '可嵌入地图视图',
+  },
+  {
+    id: 'bm-tauri',
+    title: 'Tauri Docs',
+    url: 'https://v2.tauri.app',
+    note: '桌面端安全架构文档',
+  },
+];
+
+function normalizeUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: 'council://home' };
+
+  if (trimmed.startsWith('council://')) {
+    return { ok: true, url: trimmed };
+  }
+
+  // Reject unsafe protocols explicitly
+  if (/^(javascript|vbscript|data|file):/i.test(trimmed)) {
+    return { ok: false, error: '出于安全考虑，内置浏览器不支持此协议。' };
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return { ok: true, url: parsed.toString() };
+    } catch {
+      return { ok: false, error: '请输入有效的网址，例如 https://example.com' };
+    }
+  }
+
+  // Treat bare hostnames or localhost as URLs
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return { ok: true, url: `http://${trimmed}` };
+  }
+
+  if (trimmed.includes('.') && !/\s/.test(trimmed)) {
+    try {
+      const parsed = new URL(`https://${trimmed}`);
+      return { ok: true, url: parsed.toString() };
+    } catch {
+      return { ok: false, error: '无法解析该地址，请检查格式。' };
+    }
+  }
+
+  // Fallback to Wikipedia search for plain text queries (iframe-friendly)
+  return {
+    ok: true,
+    url: `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(trimmed)}`,
+  };
+}
+
+function deriveTitleFromUrl(url: string, agents: AgentMember[]): string {
+  if (url === 'council://home') return '新标签页';
+  if (url.startsWith('council://preview/')) {
+    const id = url.replace('council://preview/', '');
+    const ag = agents.find((a) => a.id === id);
+    return ag ? `${ag.name} 沙盒预览` : '沙盒预览';
+  }
+  try {
+    const u = new URL(url);
+    return u.hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+export const BrowserView: React.FC<BrowserViewProps> = ({
+  agents,
+  onSendToChat,
+  onOpenSandbox,
+}) => {
+  const [tabs, setTabs] = useState<BrowserTab[]>([
+    {
+      id: 'tab-1',
+      title: '新标签页',
+      url: 'council://home',
+      history: ['council://home'],
+      historyIndex: 0,
+    },
+  ]);
+  const [activeTabId, setActiveTabId] = useState('tab-1');
+  const [addressDraft, setAddressDraft] = useState('council://home');
+  const [addressError, setAddressError] = useState('');
+  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [iframeLoading, setIframeLoading] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(BOOKMARKS_KEY);
+      if (saved) return JSON.parse(saved) as BrowserBookmark[];
+    } catch {
+      // Ignore storage error
+    }
+    return DEFAULT_BOOKMARKS;
+  });
+
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const isInternal = activeTab.url.startsWith('council://');
+  const isBookmarked = bookmarks.some((b) => b.url === activeTab.url);
+
+  useEffect(() => {
+    setAddressDraft(activeTab.url);
+    setAddressError('');
+  }, [activeTab.id, activeTab.url]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks));
+    } catch {
+      // Ignore storage error
+    }
+  }, [bookmarks]);
+
+  const navigateActiveTab = (rawUrl: string) => {
+    const result = normalizeUrl(rawUrl);
+    if (!result.ok) {
+      setAddressError(result.error);
+      return;
+    }
+    setAddressError('');
+    const nextUrl = result.url;
+    const nextTitle = deriveTitleFromUrl(nextUrl, agents);
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== activeTab.id) return tab;
+        const sliced = tab.history.slice(0, tab.historyIndex + 1);
+        if (sliced[sliced.length - 1] === nextUrl) {
+          return { ...tab, url: nextUrl, title: nextTitle };
+        }
+        const nextHistory = [...sliced, nextUrl];
+        return {
+          ...tab,
+          url: nextUrl,
+          title: nextTitle,
+          history: nextHistory,
+          historyIndex: nextHistory.length - 1,
+        };
+      })
+    );
+    if (!nextUrl.startsWith('council://')) {
+      setIframeLoading(true);
+    } else {
+      setIframeLoading(false);
+    }
+  };
+
+  const handleGoBack = () => {
+    if (activeTab.historyIndex <= 0) return;
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== activeTab.id) return tab;
+        const nextIdx = tab.historyIndex - 1;
+        const nextUrl = tab.history[nextIdx];
+        return {
+          ...tab,
+          url: nextUrl,
+          title: deriveTitleFromUrl(nextUrl, agents),
+          historyIndex: nextIdx,
+        };
+      })
+    );
+  };
+
+  const handleGoForward = () => {
+    if (activeTab.historyIndex >= activeTab.history.length - 1) return;
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== activeTab.id) return tab;
+        const nextIdx = tab.historyIndex + 1;
+        const nextUrl = tab.history[nextIdx];
+        return {
+          ...tab,
+          url: nextUrl,
+          title: deriveTitleFromUrl(nextUrl, agents),
+          historyIndex: nextIdx,
+        };
+      })
+    );
+  };
+
+  const handleReload = () => {
+    setReloadNonce((n) => n + 1);
+    if (!isInternal) setIframeLoading(true);
+  };
+
+  const handleNewTab = (initialUrl = 'council://home') => {
+    const id = `tab-${Date.now()}`;
+    const newTab: BrowserTab = {
+      id,
+      title: deriveTitleFromUrl(initialUrl, agents),
+      url: initialUrl,
+      history: [initialUrl],
+      historyIndex: 0,
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(id);
+    if (!initialUrl.startsWith('council://')) setIframeLoading(true);
+  };
+
+  const handleCloseTab = (tabId: string) => {
+    if (tabs.length === 1) {
+      navigateActiveTab('council://home');
+      return;
+    }
+    const idx = tabs.findIndex((t) => t.id === tabId);
+    const nextTabs = tabs.filter((t) => t.id !== tabId);
+    setTabs(nextTabs);
+    if (activeTabId === tabId) {
+      const fallback = nextTabs[Math.max(0, idx - 1)] || nextTabs[0];
+      setActiveTabId(fallback.id);
+    }
+  };
+
+  const handleToggleBookmark = () => {
+    if (isBookmarked) {
+      setBookmarks((prev) => prev.filter((b) => b.url !== activeTab.url));
+    } else {
+      setBookmarks((prev) => [
+        ...prev,
+        {
+          id: `bm-${Date.now()}`,
+          title: activeTab.title,
+          url: activeTab.url,
+        },
+      ]);
+    }
+  };
+
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(activeTab.url);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const previewAgent = activeTab.url.startsWith('council://preview/')
+    ? agents.find((a) => a.id === activeTab.url.replace('council://preview/', ''))
+    : undefined;
+
+  const viewportWidthClass =
+    viewport === 'mobile'
+      ? 'max-w-[390px] mx-auto border-x border-[var(--border-hairline)]'
+      : viewport === 'tablet'
+      ? 'max-w-[768px] mx-auto border-x border-[var(--border-hairline)]'
+      : 'w-full';
+
+  return (
+    <div className="h-full flex flex-col bg-[var(--surface-canvas)] overflow-hidden">
+      {/* Tab Strip */}
+      <div className="shrink-0 h-10 px-2 pt-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex items-end gap-1 overflow-x-auto no-scrollbar">
+        {tabs.map((tab) => {
+          const isActive = tab.id === activeTab.id;
+          return (
+            <div
+              key={tab.id}
+              onClick={() => setActiveTabId(tab.id)}
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setActiveTabId(tab.id);
+                }
+              }}
+              className={`group flex items-center gap-2 h-8 max-w-[200px] min-w-[116px] px-2.5 rounded-t-lg text-xs cursor-pointer transition-colors shrink-0 ${
+                isActive
+                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] font-medium border-t border-x border-[var(--border-hairline)] -mb-px'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] border border-transparent'
+              }`}
+            >
+              {tab.url.startsWith('council://') ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F] shrink-0" />
+              ) : (
+                <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              )}
+              <span className="truncate flex-1">{tab.title}</span>
+              <button
+                type="button"
+                aria-label={`关闭标签页 ${tab.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleCloseTab(tab.id);
+                }}
+                className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-panel)] opacity-70 group-hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => handleNewTab('council://home')}
+          title="新建标签页"
+          aria-label="新建标签页"
+          className="h-7 w-7 mb-0.5 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Navigation & Address Bar */}
+      <div className="shrink-0 px-3 py-2 bg-[var(--surface-card)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            disabled={activeTab.historyIndex <= 0}
+            onClick={handleGoBack}
+            aria-label="后退"
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={activeTab.historyIndex >= activeTab.history.length - 1}
+            onClick={handleGoForward}
+            aria-label="前进"
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleReload}
+            aria-label="刷新页面"
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+          >
+            <RotateCw className={`w-3.5 h-3.5 ${iframeLoading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateActiveTab('council://home')}
+            aria-label="返回起始页"
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+          >
+            <Home className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            navigateActiveTab(addressDraft);
+          }}
+          className="flex-1 min-w-[200px] flex items-center gap-2 h-8 px-2.5 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] focus-within:ring-2 focus-within:ring-teal-500/40"
+        >
+          {isInternal ? (
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F] shrink-0" />
+          ) : activeTab.url.startsWith('https://') ? (
+            <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-[#00C29F] shrink-0" />
+          ) : (
+            <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          )}
+          <input
+            ref={inputRef}
+            type="text"
+            value={addressDraft}
+            onChange={(e) => setAddressDraft(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            placeholder="输入网址（如 https://example.com）或搜索关键词"
+            aria-label="浏览器地址栏"
+            className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={handleToggleBookmark}
+            title={isBookmarked ? '取消收藏' : '添加书签'}
+            aria-label={isBookmarked ? '取消收藏' : '添加书签'}
+            className="text-[var(--text-muted)] hover:text-amber-500 cursor-pointer shrink-0"
+          >
+            {isBookmarked ? (
+              <BookmarkCheck className="w-3.5 h-3.5 text-amber-500" />
+            ) : (
+              <Bookmark className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </form>
+
+        {/* Viewport & Action Controls */}
+        <div className="flex items-center gap-1 shrink-0">
+          <div className="hidden sm:inline-flex items-center p-0.5 rounded-md bg-[var(--surface-panel)] border border-[var(--border-hairline)]">
+            {(
+              [
+                { id: 'desktop', icon: Monitor, label: '桌面视图' },
+                { id: 'tablet', icon: Tablet, label: '平板视图' },
+                { id: 'mobile', icon: Smartphone, label: '手机视图' },
+              ] as const
+            ).map((vp) => {
+              const Icon = vp.icon;
+              return (
+                <button
+                  key={vp.id}
+                  type="button"
+                  onClick={() => setViewport(vp.id)}
+                  title={vp.label}
+                  aria-label={vp.label}
+                  className={`p-1 rounded cursor-pointer ${
+                    viewport === vp.id
+                      ? 'bg-[var(--surface-card)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyUrl}
+            title="复制链接"
+            aria-label="复制链接"
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+          >
+            {copiedUrl ? (
+              <Check className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSendToChat(activeTab.url, activeTab.title)}
+            title="引用当前页面到议事厅"
+            className="press-scale inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer whitespace-nowrap"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
+            <span className="hidden sm:inline">引用到对话</span>
+          </button>
+
+          {!isInternal && (
+            <a
+              href={activeTab.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="在新标签页打开"
+              aria-label="在外部浏览器打开"
+              className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Bookmarks Bar */}
+      <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {bookmarks.map((bm) => {
+          const isCurrent = activeTab.url === bm.url;
+          return (
+            <button
+              key={bm.id}
+              type="button"
+              onClick={() => navigateActiveTab(bm.url)}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                isCurrent
+                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] border border-[var(--border-hairline)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] border border-transparent'
+              }`}
+            >
+              {bm.url.startsWith('council://') ? (
+                <ShieldCheck className="w-3 h-3 text-teal-600 dark:text-[#00C29F]" />
+              ) : (
+                <Globe className="w-3 h-3 text-[var(--text-muted)]" />
+              )}
+              <span>{bm.title}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {addressError && (
+        <div className="shrink-0 px-4 py-2 bg-rose-500/10 border-b border-rose-500/20 flex items-center gap-2 text-xs text-rose-600 dark:text-rose-400">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{addressError}</span>
+        </div>
+      )}
+
+      {/* Viewport Content Area */}
+      <div className="flex-1 min-h-0 overflow-hidden bg-[var(--surface-canvas)] flex flex-col">
+        {activeTab.url === 'council://home' ? (
+          <div className={`flex-1 min-h-0 overflow-y-auto p-6 sm:p-10 ${viewportWidthClass}`}>
+            <div className="max-w-3xl mx-auto space-y-8">
+              <div className="space-y-2">
+                <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-[var(--text-primary)]">
+                  内置浏览器
+                </h1>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                  在工作区内直接查阅参考文档、调试沙盒预览，并将页面链接一键引用到 AI 议事厅。
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  navigateActiveTab(addressDraft === 'council://home' ? '' : addressDraft);
+                }}
+                className="flex items-center gap-2 h-11 px-3.5 rounded-xl bg-[var(--surface-card)] border border-[var(--border-hairline)] focus-within:ring-2 focus-within:ring-teal-500/40"
+              >
+                <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                <input
+                  type="text"
+                  value={addressDraft === 'council://home' ? '' : addressDraft}
+                  onChange={(e) => setAddressDraft(e.target.value)}
+                  placeholder="输入 URL（如 https://example.com）或搜索技术词条..."
+                  className="flex-1 min-w-0 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="press-scale px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] cursor-pointer shrink-0"
+                >
+                  访问
+                </button>
+              </form>
+
+              {/* Quick Bookmarks Grid */}
+              <section className="space-y-3">
+                <h2 className="text-xs font-semibold text-[var(--text-muted)]">
+                  常用书签
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {bookmarks
+                    .filter((b) => b.url !== 'council://home')
+                    .map((bm) => (
+                      <button
+                        key={bm.id}
+                        type="button"
+                        onClick={() => navigateActiveTab(bm.url)}
+                        className="group press-scale text-left p-3.5 rounded-xl bg-[var(--surface-card)] border border-[var(--border-hairline)] hover:border-teal-600/50 dark:hover:border-[#00C29F]/50 cursor-pointer space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Globe className="w-4 h-4 text-teal-600 dark:text-[#00C29F] shrink-0" />
+                            <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                              {bm.title}
+                            </span>
+                          </div>
+                          <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                          {bm.url}
+                        </div>
+                        {bm.note && (
+                          <div className="text-xs text-[var(--text-secondary)] truncate">
+                            {bm.note}
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                </div>
+              </section>
+
+              {/* Agent Sandbox Local Previews */}
+              <section className="space-y-3">
+                <h2 className="text-xs font-semibold text-[var(--text-muted)]">
+                  AI 沙盒预览端点
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {agents.map((ag) => (
+                    <button
+                      key={ag.id}
+                      type="button"
+                      onClick={() => navigateActiveTab(`council://preview/${ag.id}`)}
+                      className="group press-scale text-left p-3.5 rounded-xl bg-[var(--surface-card)] border border-[var(--border-hairline)] hover:border-teal-600/50 dark:hover:border-[#00C29F]/50 cursor-pointer flex items-center gap-3"
+                    >
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${ag.avatarBgClass} ${ag.avatarTextClass}`}
+                      >
+                        <ModelBadgeIcon modelKey={ag.model} className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {ag.name} · {ag.sandbox.previewTitle}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                          {ag.sandbox.previewEndpoint}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+          </div>
+        ) : previewAgent ? (
+          <div className={`flex-1 min-h-0 overflow-y-auto p-6 ${viewportWidthClass}`}>
+            <div className="max-w-3xl mx-auto rounded-xl bg-[var(--surface-card)] border border-[var(--border-hairline)] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${previewAgent.avatarBgClass} ${previewAgent.avatarTextClass}`}
+                  >
+                    <ModelBadgeIcon modelKey={previewAgent.model} className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      {previewAgent.sandbox.previewTitle}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--text-muted)] truncate">
+                      {previewAgent.sandbox.previewEndpoint} · {previewAgent.sandbox.previewStatus}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenSandbox(previewAgent.id)}
+                  className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] cursor-pointer shrink-0"
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>打开完整沙盒</span>
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  运行时：<span className="font-mono text-[var(--text-primary)]">{previewAgent.sandbox.runtimeLabel}</span> · 分支：<span className="font-mono text-[var(--text-primary)]">{previewAgent.sandbox.branch}</span>
+                </div>
+
+                {previewAgent.sandbox.files.slice(0, 2).map((file) => (
+                  <div
+                    key={file.path}
+                    className="rounded-lg border border-[var(--border-hairline)] overflow-hidden"
+                  >
+                    <div className="px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] text-[11px] font-mono text-[var(--text-secondary)]">
+                      {file.path}
+                    </div>
+                    <pre className="p-3 text-xs font-mono leading-relaxed text-[var(--text-primary)] bg-[var(--surface-canvas)] overflow-x-auto max-h-64">
+                      {file.content}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col">
+            <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>部分站点可能限制内嵌显示；若页面空白，可点击右侧外部链接打开。</span>
+              <a
+                href={activeTab.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-teal-700 dark:text-[#00C29F] hover:underline whitespace-nowrap"
+              >
+                <span>在浏览器新窗口打开</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <div className={`flex-1 min-h-0 bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
+              <iframe
+                key={`${activeTab.id}-${activeTab.url}-${reloadNonce}`}
+                src={activeTab.url}
+                title={activeTab.title}
+                onLoad={() => setIframeLoading(false)}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                referrerPolicy="no-referrer"
+                className="w-full h-full border-0"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

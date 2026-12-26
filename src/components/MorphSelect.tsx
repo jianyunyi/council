@@ -1,0 +1,347 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, Search } from 'lucide-react';
+import { isAppReducedMotion } from '../utils/motion';
+
+export interface MorphSelectOption {
+  value: string;
+  label: string;
+  description?: string;
+  badge?: string;
+  icon?: React.ReactNode;
+}
+
+interface MorphSelectProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: MorphSelectOption[];
+  ariaLabel?: string;
+  id?: string;
+  icon?: React.ReactNode;
+  placeholder?: string;
+  size?: 'xs' | 'sm' | 'md';
+  variant?: 'ghost' | 'surface' | 'card' | 'pill';
+  align?: 'left' | 'right';
+  placement?: 'auto' | 'up' | 'down';
+  searchable?: boolean;
+  className?: string;
+  menuMinWidth?: number;
+  disabled?: boolean;
+}
+
+export const MorphSelect: React.FC<MorphSelectProps> = ({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  id,
+  icon,
+  placeholder = '请选择…',
+  size = 'sm',
+  variant = 'surface',
+  align = 'left',
+  placement = 'auto',
+  searchable,
+  className = '',
+  menuMinWidth = 200,
+  disabled = false,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    openUp: boolean;
+  }>({ top: 0, left: 0, width: menuMinWidth, openUp: false });
+
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedOption = useMemo(
+    () => options.find((opt) => opt.value === value) || null,
+    [options, value]
+  );
+
+  const showSearch = searchable ?? options.length >= 8;
+
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((opt) =>
+      `${opt.label} ${opt.value} ${opt.description ?? ''} ${opt.badge ?? ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [options, query]);
+
+  const computePosition = () => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const estimatedHeight = Math.min(320, options.length * 36 + (showSearch ? 48 : 16));
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+
+    const openUp =
+      placement === 'up'
+        ? true
+        : placement === 'down'
+        ? false
+        : spaceBelow < Math.min(220, estimatedHeight) && spaceAbove > spaceBelow;
+
+    const width = Math.max(rect.width, menuMinWidth);
+    let left = align === 'right' ? rect.right - width : rect.left;
+    left = Math.max(10, Math.min(left, window.innerWidth - width - 10));
+
+    const top = openUp ? Math.max(10, rect.top - 6) : Math.min(window.innerHeight - 10, rect.bottom + 6);
+
+    setCoords({ top, left, width, openUp });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    const idx = Math.max(
+      0,
+      options.findIndex((o) => o.value === value)
+    );
+    setActiveIndex(idx);
+    computePosition();
+
+    const focusTimer = window.requestAnimationFrame(() => {
+      if (showSearch) {
+        searchInputRef.current?.focus();
+      }
+    });
+
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+
+    const handleResizeOrScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
+        return;
+      }
+      computePosition();
+    };
+
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('resize', handleResizeOrScroll);
+    window.addEventListener('scroll', handleResizeOrScroll, true);
+
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('resize', handleResizeOrScroll);
+      window.removeEventListener('scroll', handleResizeOrScroll, true);
+    };
+  }, [open]);
+
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+      if (!open) {
+        e.preventDefault();
+        setOpen(true);
+      }
+    }
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+    if (filteredOptions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % filteredOptions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => (i - 1 + filteredOptions.length) % filteredOptions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const picked = filteredOptions[activeIndex];
+      if (picked) {
+        onChange(picked.value);
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+  };
+
+  const sizeClass =
+    size === 'xs'
+      ? 'h-7 px-2 text-xs gap-1.5'
+      : size === 'md'
+      ? 'h-9 px-3 text-xs gap-2'
+      : 'h-8 px-2.5 text-xs gap-1.5';
+
+  const variantClass =
+    variant === 'pill'
+      ? 'rounded-full bg-transparent hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+      : variant === 'ghost'
+      ? 'rounded-lg bg-transparent hover:bg-[var(--fill-2)] text-[var(--text-primary)] border border-transparent'
+      : variant === 'card'
+      ? 'rounded-lg bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)]'
+      : 'rounded-lg bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)]';
+
+  const reduced = isAppReducedMotion();
+
+  const menuNode =
+    open && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            onKeyDown={handleMenuKeyDown}
+            style={{
+              position: 'fixed',
+              left: `${coords.left}px`,
+              top: `${coords.top}px`,
+              width: `${coords.width}px`,
+              transform: coords.openUp ? 'translateY(-100%)' : undefined,
+              zIndex: 120,
+            }}
+            className={`${
+              reduced ? '' : 'animate-popover-in'
+            } rounded-[15px] bg-[var(--surface-card)] border border-[var(--border-hairline)] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] p-1.5 text-left`}
+          >
+            {showSearch && (
+              <div className="px-1.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)]">
+                <div className="flex items-center gap-1.5 h-7 px-2 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] focus-within:ring-2 focus-within:ring-teal-500/40">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setActiveIndex(0);
+                    }}
+                    placeholder="筛选选项..."
+                    className="w-full min-w-0 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div
+              ref={listRef}
+              className="max-h-[240px] overflow-y-auto no-scrollbar space-y-0.5"
+            >
+              {filteredOptions.length === 0 ? (
+                <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                  没有匹配的选项
+                </div>
+              ) : (
+                filteredOptions.map((opt, idx) => {
+                  const isSelected = opt.value === value;
+                  const isHighlighted = idx === activeIndex;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                        triggerRef.current?.focus();
+                      }}
+                      className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-[10px] text-left cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-teal-500/12 text-teal-700 dark:text-[#00C29F] font-medium'
+                          : isHighlighted
+                          ? 'bg-[var(--fill-2)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--fill-1)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {opt.icon && <span className="shrink-0">{opt.icon}</span>}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs truncate">{opt.label}</div>
+                          {opt.description && (
+                            <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                              {opt.description}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {opt.badge && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--fill-2)] text-[var(--text-muted)]">
+                            {opt.badge}
+                          </span>
+                        )}
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => !disabled && setOpen((v) => !v)}
+        onKeyDown={handleTriggerKeyDown}
+        className={`press-scale inline-flex items-center justify-between font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${sizeClass} ${variantClass} ${
+          open ? 'ring-2 ring-teal-500/35 border-teal-500/45' : ''
+        } ${className}`}
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          {selectedOption?.icon || icon ? (
+            <span className="shrink-0 flex items-center">
+              {selectedOption?.icon || icon}
+            </span>
+          ) : null}
+          <span className="truncate">
+            {selectedOption ? selectedOption.label : placeholder}
+          </span>
+        </span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform duration-200 ${
+            open ? 'rotate-180 text-teal-600 dark:text-[#00C29F]' : ''
+          }`}
+        />
+      </button>
+      {menuNode}
+    </>
+  );
+};
