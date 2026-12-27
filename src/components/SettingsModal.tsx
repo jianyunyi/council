@@ -41,7 +41,6 @@ import { ThemeMode, WorkspacePermission } from '../types/council';
 import { ModelBadgeIcon, getProviderMeshClass } from './ModelIcons';
 import { PlugConnectButton } from './PlugConnectButton';
 import { UserAvatar } from './UserAvatar';
-import { fetchAvailableModelsFromApi } from '../utils/providerApi';
 import { MorphSelect } from './MorphSelect';
 import { useI18n } from '../utils/i18n';
 
@@ -58,13 +57,15 @@ interface SettingsModalProps {
   ) => void;
   onResetSettings: () => void;
   providers: AiProviderConfig[];
-  onToggleProvider: (providerId: string, connected: boolean) => void;
+  onToggleProvider: (providerId: string, connected: boolean, key: string) => Promise<void>;
   onUpdateProvider: (
     providerId: string,
     patch: Partial<AiProviderConfig>
   ) => void;
-  onAddProvider: (provider: Omit<AiProviderConfig, 'id' | 'connected' | 'isCustom'>) => void;
-  onRemoveProvider: (providerId: string) => void;
+  onAddProvider: (provider: Omit<AiProviderConfig, 'id' | 'connected' | 'isCustom'>, key: string) => Promise<void>;
+  onRemoveProvider: (providerId: string) => Promise<void>;
+  onSaveProvider: (providerId: string, key: string) => Promise<void>;
+  onFetchProviderModels: (provider: Partial<AiProviderConfig>, key: string) => Promise<string[]>;
   account: UserAccount | null;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onSignOut: () => void;
@@ -380,6 +381,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateProvider,
   onAddProvider,
   onRemoveProvider,
+  onSaveProvider,
+  onFetchProviderModels,
   account,
   onOpenAuth,
   onSignOut,
@@ -398,8 +401,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newApiBaseUrl, setNewApiBaseUrl] = useState('https://api.openai.com/v1');
   const [newApiKey, setNewApiKey] = useState('');
   const [showNewApiKey, setShowNewApiKey] = useState(false);
-  const [newEndpoint, setNewEndpoint] = useState('');
-  const [newEnvRef, setNewEnvRef] = useState('MAGPIE_CUSTOM_KEY');
   const [newDefaultModel, setNewDefaultModel] = useState('');
   const [newFetchedModels, setNewFetchedModels] = useState<string[]>([]);
   const [newSelectedModels, setNewSelectedModels] = useState<string[]>([]);
@@ -410,13 +411,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Per-provider API drawer & fetch state
   const [expandedApiProviderId, setExpandedApiProviderId] = useState<string | null>(null);
-  const [showProviderKeyMap, setShowProviderKeyMap] = useState<Record<string, boolean>>({});
-  const [fetchingProviderMap, setFetchingProviderMap] = useState<Record<string, boolean>>({});
-  const [providerFetchStatusMap, setProviderFetchStatusMap] = useState<
-    Record<string, { type: 'ok' | 'err'; text: string }>
-  >({});
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [pending, setPending] = useState('');
+  const [feedback, setFeedback] = useState<{ id: string; error?: boolean; text: string } | null>(null);
 
   useEffect(() => {
+    setApiKey('');
+    setShowKey(false);
+    setNewApiKey('');
+    setShowNewApiKey(false);
+    setExpandedApiProviderId(null);
+    setFeedback(null);
     if (isOpen) {
       setCategory(initialCategory);
       setQuery('');
@@ -464,7 +470,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const q = query.trim().toLowerCase();
     if (!q) return providers;
     return providers.filter((p) =>
-      `${p.name} ${p.modelKey} ${p.defaultModel} ${p.endpoint} ${p.envRef} ${p.description}`
+      `${p.name} ${p.modelKey} ${p.defaultModel} ${p.endpoint} ${p.apiBaseUrl} ${p.description}`
         .toLowerCase()
         .includes(q)
     );
@@ -482,8 +488,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             name: p.name,
             endpoint: p.endpoint,
             apiBaseUrl: p.apiBaseUrl,
-            hasApiKey: Boolean(p.apiKey?.trim()),
-            envRef: p.envRef,
+            hasApiKey: Boolean(p.hasApiKey),
             defaultModel: p.defaultModel,
             availableModels: p.availableModels,
             maxConcurrency: p.maxConcurrency,
@@ -522,120 +527,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFetchingNewModels(true);
     setFetchNewMsg(null);
     setProviderFormError('');
-    const result = await fetchAvailableModelsFromApi(newApiBaseUrl, newApiKey);
-    setFetchingNewModels(false);
-
-    if (!result.ok) {
-      setFetchNewMsg({ type: 'err', text: result.error });
-      return;
+    try {
+      const models = await onFetchProviderModels({ apiBaseUrl: newApiBaseUrl.trim(), modelKey: 'custom' }, newApiKey);
+      setNewFetchedModels(models);
+      setNewSelectedModels(models.slice(0, 6));
+      if (!models.includes(newDefaultModel.trim())) setNewDefaultModel(models[0]);
+      setFetchNewMsg({ type: 'ok', text: t('已获取可用模型', 'Models received') + ' · ' + models.length });
+    } catch (error) {
+      setFetchNewMsg({ type: 'err', text: (error as Error).message });
+    } finally {
+      setFetchingNewModels(false);
     }
-
-    setNewFetchedModels(result.models);
-    const initialPick = result.models.slice(0, 6);
-    setNewSelectedModels(initialPick);
-    if (!newDefaultModel.trim() || !result.models.includes(newDefaultModel.trim())) {
-      setNewDefaultModel(result.models[0] || '');
-    }
-    setFetchNewMsg({
-      type: 'ok',
-      text: `已从 ${result.resolvedUrl} 获取 ${result.models.length} 个可用模型`,
-    });
   };
 
-  const handleFetchExistingProviderModels = async (prov: AiProviderConfig) => {
-    const baseUrl = prov.apiBaseUrl?.trim() || '';
-    setFetchingProviderMap((prev) => ({ ...prev, [prov.id]: true }));
-    const result = await fetchAvailableModelsFromApi(baseUrl, prov.apiKey);
-    setFetchingProviderMap((prev) => ({ ...prev, [prov.id]: false }));
-
-    if (!result.ok) {
-      setProviderFetchStatusMap((prev) => ({
-        ...prev,
-        [prov.id]: { type: 'err', text: result.error },
-      }));
-      return;
+  const providerAction = async (prov: AiProviderConfig, action: 'fetch' | 'save' | 'remove' | 'connect' | 'disconnect') => {
+    if (pending || fetchingNewModels) return;
+    const { id } = prov;
+    const key = expandedApiProviderId === id ? apiKey : '';
+    setPending(action + ':' + id);
+    setFeedback(null);
+    try {
+      if (action === 'fetch') {
+        const models = await onFetchProviderModels(prov, key);
+        onUpdateProvider(id, {
+          availableModels: models,
+          defaultModel: models.includes(prov.defaultModel) ? prov.defaultModel : models[0],
+          lastFetchedAt: new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+        });
+        setFeedback({ id, text: t('已获取模型，请确认默认模型后保存', 'Models loaded. Choose the default and save.') });
+        return;
+      }
+      if (action === 'remove') await onRemoveProvider(id);
+      else if (action === 'save') await onSaveProvider(id, key);
+      else await onToggleProvider(id, action === 'connect', key);
+      if (expandedApiProviderId === id) {
+        setApiKey('');
+        setShowKey(false);
+      }
+      setFeedback({ id, text: t('已保存供应商设置', 'Provider settings saved') });
+    } catch (error) {
+      setFeedback({ id, error: true, text: (error as Error).message });
+    } finally {
+      setPending('');
     }
-
-    const nextDefault = result.models.includes(prov.defaultModel)
-      ? prov.defaultModel
-      : result.models[0];
-    const nowLabel = new Date().toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    onUpdateProvider(prov.id, {
-      availableModels: result.models,
-      defaultModel: nextDefault,
-      lastFetchedAt: nowLabel,
-    });
-    setProviderFetchStatusMap((prev) => ({
-      ...prev,
-      [prov.id]: {
-        type: 'ok',
-        text: `已拉取 ${result.models.length} 个可用模型 (${nowLabel})`,
-      },
-    }));
   };
 
-  const handleCreateCustomProvider = (e: React.FormEvent) => {
+  const handleCreateCustomProvider = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending || fetchingNewModels) return;
     const name = newName.trim();
     const apiBaseUrl = newApiBaseUrl.trim();
-    const endpoint =
-      newEndpoint.trim() ||
-      `magpie://${name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'custom-api'}`;
-    const envRef = newEnvRef.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-
-    const manualModels = newDefaultModel
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const mergedModels = Array.from(
-      new Set([
-        ...manualModels,
-        ...newSelectedModels,
-      ])
-    );
-    const defaultModel = manualModels[0] || mergedModels[0] || '';
-
-    if (!name || !apiBaseUrl || !defaultModel) {
-      setProviderFormError('请填写供应商名称、API Base URL，并拉取或输入至少一个模型标识');
+    const manualModels = newDefaultModel.split(',').map(s => s.trim()).filter(Boolean);
+    const availableModels = Array.from(new Set([...manualModels, ...newSelectedModels]));
+    if (!name || !apiBaseUrl || !availableModels.length) {
+      setProviderFormError(t('请填写供应商名称、API Base URL 和模型 ID', 'Enter a provider name, API base URL and model ID.'));
       return;
     }
-
-    onAddProvider({
-      name,
-      modelKey: name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'custom',
-      endpoint,
-      apiBaseUrl,
-      apiKey: newApiKey.trim() || undefined,
-      envRef: envRef || 'MAGPIE_CUSTOM_KEY',
-      defaultModel,
-      availableModels: mergedModels.length > 0 ? mergedModels : [defaultModel],
-      maxConcurrency: 4,
-      lastFetchedAt:
-        newFetchedModels.length > 0
-          ? new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    setPending('add');
+    try {
+      await onAddProvider({
+        name,
+        modelKey: 'custom',
+        endpoint: apiBaseUrl,
+        apiBaseUrl,
+        defaultModel: availableModels[0],
+        availableModels,
+        maxConcurrency: 4,
+        lastFetchedAt: newFetchedModels.length
+          ? new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
           : undefined,
-      description:
-        newDesc.trim() ||
-        `自定义 OpenAI 兼容 API（${apiBaseUrl.replace(/^https?:\/\//, '').split('/')[0]}）`,
-    });
-
-    setNewName('');
-    setNewApiBaseUrl('https://api.openai.com/v1');
-    setNewApiKey('');
-    setShowNewApiKey(false);
-    setNewEndpoint('');
-    setNewEnvRef('MAGPIE_CUSTOM_KEY');
-    setNewDefaultModel('');
-    setNewFetchedModels([]);
-    setNewSelectedModels([]);
-    setFetchNewMsg(null);
-    setNewDesc('');
-    setProviderFormError('');
-    setAddingProvider(false);
+        description: newDesc.trim() || t('自定义模型供应商', 'Custom model provider'),
+      }, newApiKey);
+      setNewName('');
+      setNewApiBaseUrl('https://api.openai.com/v1');
+      setNewApiKey('');
+      setShowNewApiKey(false);
+      setNewDefaultModel('');
+      setNewFetchedModels([]);
+      setNewSelectedModels([]);
+      setFetchNewMsg(null);
+      setNewDesc('');
+      setProviderFormError('');
+      setAddingProvider(false);
+      setQuery('');
+      setCategory('providers');
+    } catch (error) {
+      setProviderFormError((error as Error).message);
+    } finally {
+      setPending('');
+    }
   };
 
   const renderSettingControl = (item: SettingMeta) => {
@@ -1020,6 +1000,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => {
                           setAddingProvider((v) => !v);
                           setProviderFormError('');
+                          setNewApiKey('');
+                          setShowNewApiKey(false);
                         }}
                         className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] dark:hover:bg-[#00d4ae] cursor-pointer"
                       >
@@ -1028,12 +1010,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
 
-                    {/* Security & Direct API notice */}
                     <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[11px] text-[var(--text-secondary)]">
                       <Server className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F] shrink-0" />
-                      <span>
-                        支持配置自定义 API Base URL 与 Bearer Key 直连并自动拉取可用模型（`/v1/models` 或 Ollama `/api/tags`），或留空密钥以服务端环境变量托管。
-                      </span>
+                      <div className="space-y-1">
+                        <p>{t('接入后按角色的模型 ID 匹配供应商。角色名称匹配预置供应商时可使用其默认模型，其他角色请在编辑角色时填写对应模型 ID。接入不会更改角色权限。', 'Connected providers match a role’s model ID. Roles named for a preset can use its default model. For other roles, edit the model ID. Permissions stay unchanged.')}</p>
+                        <p>{t('请使用 HTTPS 或本机 HTTP。密钥由 Windows 加密保存。变更地址后请重新填写密钥。', 'Use HTTPS or local HTTP. Windows encrypts saved keys. Re-enter the key after changing the address.')}</p>
+                      </div>
                     </div>
 
                     {addingProvider && (
@@ -1067,7 +1049,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <input
                               type="text"
                               value={newApiBaseUrl}
-                              onChange={(e) => setNewApiBaseUrl(e.target.value)}
+                              disabled={fetchingNewModels || !!pending}
+                              onChange={(e) => {
+                                setNewApiBaseUrl(e.target.value);
+                                setNewApiKey('');
+                                setNewFetchedModels([]);
+                                setNewSelectedModels([]);
+                                setFetchNewMsg(null);
+                              }}
                               placeholder="https://api.openai.com/v1"
                               className="w-full h-8 px-2.5 rounded-md font-mono bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
                             />
@@ -1078,6 +1067,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div className="relative">
                               <input
                                 type={showNewApiKey ? 'text' : 'password'}
+                                aria-label="API Key"
+                                autoComplete="new-password"
+                                spellCheck={false}
                                 value={newApiKey}
                                 onChange={(e) => setNewApiKey(e.target.value)}
                                 placeholder="sk-...（Ollama 等本地服务可留空）"
@@ -1103,7 +1095,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                disabled={fetchingNewModels || !newApiBaseUrl.trim()}
+                                disabled={fetchingNewModels || !!pending || !newApiBaseUrl.trim()}
                                 onClick={handleFetchNewProviderModels}
                                 className="press-scale inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer w-full"
                               >
@@ -1112,7 +1104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     fetchingNewModels ? 'animate-spin' : ''
                                   }`}
                                 />
-                                <span>{fetchingNewModels ? '正在请求 /models...' : '获取可用模型'}</span>
+                                <span>{fetchingNewModels ? t('拉取中…', 'Fetching…') : t('获取可用模型', 'Fetch models')}</span>
                               </button>
                             </div>
                           </div>
@@ -1182,23 +1174,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <label className="space-y-1 text-xs">
+                          <label className="sm:col-span-2 space-y-1 text-xs">
                             <span className="text-[var(--text-secondary)]">默认模型（支持手动输入或逗号分隔多模型）</span>
                             <input
                               type="text"
                               value={newDefaultModel}
                               onChange={(e) => setNewDefaultModel(e.target.value)}
                               placeholder="例如：gpt-4.1, o3-mini"
-                              className="w-full h-8 px-2.5 rounded-md font-mono bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
-                            />
-                          </label>
-                          <label className="space-y-1 text-xs">
-                            <span className="text-[var(--text-secondary)]">服务端环境变量引用名（可选）</span>
-                            <input
-                              type="text"
-                              value={newEnvRef}
-                              onChange={(e) => setNewEnvRef(e.target.value)}
-                              placeholder="MAGPIE_CUSTOM_KEY"
                               className="w-full h-8 px-2.5 rounded-md font-mono bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
                             />
                           </label>
@@ -1222,16 +1204,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="flex items-center justify-end gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => setAddingProvider(false)}
+                            onClick={() => {
+                              setNewApiKey('');
+                              setShowNewApiKey(false);
+                              setAddingProvider(false);
+                            }}
                             className="px-3 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                           >
                             取消
                           </button>
                           <button
                             type="submit"
+                            disabled={!!pending || fetchingNewModels}
                             className="press-scale px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] cursor-pointer"
                           >
-                            保存并接入工作区
+                            {t('保存并接入工作区', 'Save and connect')}
                           </button>
                         </div>
                       </form>
@@ -1241,9 +1228,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
                       {filteredProviders.map((prov) => {
                         const isApiExpanded = expandedApiProviderId === prov.id;
-                        const isFetching = Boolean(fetchingProviderMap[prov.id]);
-                        const fetchStatus = providerFetchStatusMap[prov.id];
-                        const showKey = Boolean(showProviderKeyMap[prov.id]);
+                        const isFetching = pending === 'fetch:' + prov.id;
+                        const busy = !!pending || fetchingNewModels;
+                        const status = feedback?.id === prov.id ? feedback : null;
 
                         return (
                           <div key={prov.id} className="p-4 space-y-3">
@@ -1276,7 +1263,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       {prov.isCustom && (
                                         <button
                                           type="button"
-                                          onClick={() => onRemoveProvider(prov.id)}
+                                          disabled={busy}
+                                          onClick={() => providerAction(prov, 'remove')}
                                           aria-label={`移除 ${prov.name}`}
                                           className="p-1 rounded text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
                                         >
@@ -1299,11 +1287,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       variant="card"
                                       menuMinWidth={220}
                                       className="max-w-[210px]"
+                                      disabled={busy}
                                       value={prov.defaultModel}
                                       onChange={(nextModel) =>
                                         onUpdateProvider(prov.id, { defaultModel: nextModel })
                                       }
-                                      options={prov.availableModels.map((m) => ({
+                                      options={Array.from(new Set([prov.defaultModel, ...prov.availableModels])).filter(Boolean).map((m) => ({
                                         value: m,
                                         label: m,
                                       }))}
@@ -1316,6 +1305,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       type="number"
                                       min={1}
                                       max={16}
+                                      disabled={busy}
                                       value={prov.maxConcurrency}
                                       onChange={(e) => {
                                         const n = Math.max(
@@ -1330,11 +1320,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setExpandedApiProviderId((cur) =>
-                                        cur === prov.id ? null : prov.id
-                                      )
-                                    }
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setApiKey('');
+                                      setShowKey(false);
+                                      setExpandedApiProviderId(isApiExpanded ? null : prov.id);
+                                    }}
                                     className="inline-flex items-center gap-1 h-7 px-2 rounded text-[11px] font-medium text-teal-700 dark:text-[#00C29F] hover:bg-[var(--surface-card)] border border-transparent hover:border-[var(--border-hairline)] cursor-pointer transition-colors"
                                   >
                                     <Link2 className="w-3 h-3" />
@@ -1346,20 +1337,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     )}
                                   </button>
 
-                                  <span className="text-[11px] text-[var(--text-muted)]">
-                                    {t('密钥引用', 'Env Ref')}:{' '}
-                                    <span className="font-mono text-[var(--text-secondary)]">
-                                      {prov.envRef}
-                                    </span>
-                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => providerAction(prov, 'save')}
+                                    className="px-2 h-7 rounded text-[11px] font-medium bg-[var(--surface-card)] border border-[var(--border-hairline)] cursor-pointer disabled:opacity-50"
+                                  >
+                                    {t('保存供应商', 'Save provider')}
+                                  </button>
                                 </div>
                               </div>
 
                               <div className="shrink-0 flex items-center justify-end">
                                 <PlugConnectButton
+                                  key={status?.error ? 'failed' : 'ready'}
                                   compact
+                                  disabled={busy}
                                   connected={prov.connected}
-                                  onChange={(next) => onToggleProvider(prov.id, next)}
+                                  onChange={(next) => providerAction(prov, next ? 'connect' : 'disconnect')}
                                   offLabel={t('接入', 'Connect')}
                                   onLabel={t('已接入', 'Connected')}
                                   ariaLabel={`Toggle ${prov.name}`}
@@ -1375,9 +1370,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     <input
                                       type="text"
                                       value={prov.apiBaseUrl ?? ''}
-                                      onChange={(e) =>
-                                        onUpdateProvider(prov.id, { apiBaseUrl: e.target.value })
-                                      }
+                                      disabled={busy}
+                                      onChange={(e) => {
+                                        setApiKey('');
+                                        setFeedback(null);
+                                        onUpdateProvider(prov.id, { apiBaseUrl: e.target.value,
+                                          ...(prov.isCustom ? { endpoint: e.target.value } : {}) });
+                                      }}
                                       placeholder="https://api.openai.com/v1"
                                       className="w-full h-8 px-2.5 rounded-md font-mono text-xs bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
                                     />
@@ -1385,26 +1384,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                                   <div className="sm:col-span-4 space-y-1 text-[11px]">
                                     <span className="text-[var(--text-secondary)]">
-                                      API Key（可选直连）
+                                      {prov.hasApiKey ? t('API Key（已加密保存）', 'API Key (saved)') : 'API Key'}
                                     </span>
                                     <div className="relative">
                                       <input
                                         type={showKey ? 'text' : 'password'}
-                                        value={prov.apiKey ?? ''}
-                                        onChange={(e) =>
-                                          onUpdateProvider(prov.id, { apiKey: e.target.value })
-                                        }
-                                        placeholder={`留空则读 ${prov.envRef}`}
+                                        aria-label={prov.name + ' API Key'}
+                                        autoComplete="new-password"
+                                        spellCheck={false}
+                                        disabled={busy}
+                                        value={apiKey}
+                                        onChange={(e) => setApiKey(e.target.value)}
+                                        placeholder={prov.hasApiKey ? t('留空保留密钥', 'Blank keeps saved key') : t('按需填写密钥', 'Key if required')}
                                         className="w-full h-8 pl-2.5 pr-8 rounded-md font-mono text-xs bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
                                       />
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setShowProviderKeyMap((prev) => ({
-                                            ...prev,
-                                            [prov.id]: !prev[prov.id],
-                                          }))
-                                        }
+                                        onClick={() => setShowKey(!showKey)}
                                         aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
                                         className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                                       >
@@ -1420,29 +1416,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   <div className="sm:col-span-3">
                                     <button
                                       type="button"
-                                      disabled={isFetching || !(prov.apiBaseUrl ?? '').trim()}
-                                      onClick={() => handleFetchExistingProviderModels(prov)}
+                                      disabled={busy || !(prov.apiBaseUrl ?? '').trim()}
+                                      onClick={() => providerAction(prov, 'fetch')}
                                       className="press-scale w-full h-8 px-2.5 rounded-md inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] dark:hover:bg-[#00d4ae] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                                     >
                                       <RefreshCw
                                         className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`}
                                       />
-                                      <span>{isFetching ? '拉取中…' : '获取可用模型'}</span>
+                                      <span>{isFetching ? t('拉取中…', 'Fetching…') : t('获取可用模型', 'Fetch models')}</span>
                                     </button>
                                   </div>
                                 </div>
 
-                                {fetchStatus && (
-                                  <div
-                                    className={`text-[11px] px-2.5 py-1.5 rounded-md ${
-                                      fetchStatus.type === 'ok'
-                                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ce085]'
-                                        : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                                    }`}
-                                  >
-                                    {fetchStatus.text}
-                                  </div>
-                                )}
+                                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                                  <span>{t('默认模型 ID', 'Default model ID')}</span>
+                                  <input
+                                    type="text"
+                                    disabled={busy}
+                                    value={prov.defaultModel}
+                                    onChange={e => onUpdateProvider(prov.id, { defaultModel: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2.5 rounded-md font-mono text-xs bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                                  />
+                                </label>
+                              </div>
+                            )}
+                            {status && (
+                              <div
+                                role={status.error ? 'alert' : 'status'}
+                                className={status.error ? 'text-xs text-rose-600 dark:text-rose-400' : 'text-xs text-emerald-700 dark:text-[#3ce085]'}
+                              >
+                                {status.text}
                               </div>
                             )}
                           </div>

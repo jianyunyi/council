@@ -139,6 +139,13 @@ export interface DeliberationMessage {
   handoff?: AgentHandoffData;
   delegatedFrom?: AgentDelegatedFrom;
   isStreaming?: boolean;
+  liveStreaming?: boolean;
+  liveMeta?: {
+    mode: 'live' | 'error' | 'demo';
+    providerName?: string;
+    modelUsed?: string;
+    resolvedUrl?: string;
+  };
 }
 
 export interface SkillCommand {
@@ -235,7 +242,7 @@ export interface StepItem {
 
 export interface InlineCodeChange {
   filePath: string;
-  action: 'created' | 'modified';
+  action: 'created' | 'modified' | 'preview';
   additions: number;
   deletions: number;
   snippet: string;

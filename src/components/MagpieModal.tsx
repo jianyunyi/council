@@ -7,6 +7,7 @@ import { useI18n } from '../utils/i18n';
 interface MagpieModalProps {
   isOpen: boolean;
   agents: AgentMember[];
+  controls?: React.ReactNode;
   onClose: () => void;
   onToggleModelInWorkspace: (agentId: string) => void;
   onChangePermission: (agentId: string, permission: WorkspacePermission) => void;
@@ -16,6 +17,7 @@ interface MagpieModalProps {
 export const MagpieModal: React.FC<MagpieModalProps> = ({
   isOpen,
   agents,
+  controls,
   onClose,
   onToggleModelInWorkspace,
   onChangePermission,
@@ -75,6 +77,7 @@ export const MagpieModal: React.FC<MagpieModalProps> = ({
           </button>
         </div>
 
+        {controls}
         <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
           <div className="p-3 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] flex items-center gap-2.5 text-xs text-[var(--text-secondary)]">
             <ShieldCheck className="w-4 h-4 shrink-0 text-teal-600 dark:text-[#00C29F]" />

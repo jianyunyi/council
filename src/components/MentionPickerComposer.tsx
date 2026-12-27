@@ -34,6 +34,9 @@ interface MentionPickerComposerProps {
   isStreaming: boolean;
   sendOnEnter?: boolean;
   fontSize?: number;
+  editorHeight?: number;
+  editorHeightLimit?: number;
+  onEditorHeightChange?: (height: number) => void;
 }
 
 interface ActiveTrigger {
@@ -316,6 +319,9 @@ export const MentionPickerComposer = React.forwardRef<
       isStreaming,
       sendOnEnter = true,
       fontSize = 14,
+      editorHeight,
+      editorHeightLimit,
+      onEditorHeightChange,
     },
     ref
   ) => {
@@ -339,6 +345,16 @@ export const MentionPickerComposer = React.forwardRef<
       bottom: 68,
       placement: 'top',
     });
+
+    useLayoutEffect(() => {
+      const editor = editorRef.current;
+      if (!editor || !onEditorHeightChange) return;
+      const update = () => onEditorHeightChange(editor.offsetHeight);
+      update();
+      const observer = new ResizeObserver(update);
+      observer.observe(editor);
+      return () => observer.disconnect();
+    }, [onEditorHeightChange]);
 
     activeTriggerRef.current = trigger;
 
@@ -1106,6 +1122,7 @@ export const MentionPickerComposer = React.forwardRef<
         {/* Inline Rich Editor */}
         <div
           ref={editorRef}
+          id="council-message-composer"
           contentEditable
           suppressContentEditableWarning
           role="textbox"
@@ -1138,7 +1155,8 @@ export const MentionPickerComposer = React.forwardRef<
           }}
           onClick={() => syncTriggerFromCaret()}
           onPaste={handlePaste}
-          style={{ fontSize: `${fontSize}px`, lineHeight: 1.55 }}
+          style={{ fontSize: `${fontSize}px`, lineHeight: 1.55, height: editorHeight,
+            maxHeight: editorHeight ?? (editorHeightLimit === undefined ? undefined : Math.min(160, editorHeightLimit)) }}
           className="mention-editor relative z-10 min-h-[46px] max-h-40 overflow-y-auto bg-transparent text-[var(--text-primary)] focus:outline-none break-words"
         />
 
@@ -1184,7 +1202,7 @@ export const MentionPickerComposer = React.forwardRef<
                   menuMinWidth={240}
                   icon={<Cpu className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />}
                   value={
-                    enabledAgents.some((ag) => ag.model === selectedModel)
+                    enabledAgents.some((ag) => ag.id === selectedModel)
                       ? selectedModel
                       : 'Magpie Quorum (4 Models)'
                   }
@@ -1198,7 +1216,7 @@ export const MentionPickerComposer = React.forwardRef<
                       icon: <Cpu className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />,
                     },
                     ...enabledAgents.map((ag) => ({
-                      value: ag.model,
+                      value: ag.id,
                       label: ag.model,
                       description: ag.role,
                       badge: ag.handle,

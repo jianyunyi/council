@@ -1,43 +1,33 @@
 import React, { useState, useEffect } from 'react';
-import { X, Users, GitBranch } from 'lucide-react';
+import { X, Users } from 'lucide-react';
 import { AgentMember } from '../types/council';
 import { ModelBadgeIcon } from './ModelIcons';
 import { useI18n } from '../utils/i18n';
 
 interface NewSessionModalProps {
   isOpen: boolean;
+  leadOnly?: boolean;
   agents: AgentMember[];
   onClose: () => void;
   onCreateSession: (payload: {
     topic: string;
-    branch: string;
     selectedAgentIds: string[];
-  }) => void;
+  }) => Promise<boolean>;
 }
 
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   isOpen,
+  leadOnly,
   agents,
   onClose,
   onCreateSession,
 }) => {
   const { t } = useI18n();
-  const enabledAgents = agents.filter((a) => a.enabledInWorkspace);
-  const selectableAgents = enabledAgents.length > 0 ? enabledAgents : agents;
-  const [topic, setTopic] = useState(
-    'Design distributed idempotency key store for webhook retries'
-  );
-  const [branch, setBranch] = useState('wt/council-idempotency-v1');
+  const selectableAgents = agents.filter((a) => a.enabledInWorkspace);
+  const [topic, setTopic] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>(
-    selectableAgents.map((a) => a.id)
+    (leadOnly ? selectableAgents.slice(0, 1) : selectableAgents).map((a) => a.id)
   );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const enabled = agents.filter((a) => a.enabledInWorkspace);
-    const list = enabled.length > 0 ? enabled : agents;
-    setSelectedIds(list.map((a) => a.id));
-  }, [isOpen, agents]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -60,15 +50,14 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!topic.trim() || selectedIds.length === 0) return;
-    onCreateSession({
+    const created = await onCreateSession({
       topic: topic.trim(),
-      branch: branch.trim() || 'wt/council-session',
       selectedAgentIds: selectedIds,
     });
-    onClose();
+    if (created) onClose();
   };
 
   return (
@@ -119,25 +108,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               className="w-full px-3 py-2 text-sm rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500"
               placeholder="Describe the engineering proposal or review task..."
             />
-          </div>
-
-          <div>
-            <label
-              htmlFor="council-worktree"
-              className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5"
-            >
-              Target Worktree Origin
-            </label>
-            <div className="relative">
-              <GitBranch className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                id="council-worktree"
-                type="text"
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-sm font-mono rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
           </div>
 
           <div>

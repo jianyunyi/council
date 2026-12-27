@@ -60,11 +60,11 @@ func TestMentionStreamsThroughGateway(t *testing.T) {
 		}
 	}
 	workspace := app.w()
-	reply := workspace.Messages[len(workspace.Messages)-1]
-	if reply.Failed || reply.Who != "GPT" || reply.Text != "预算通过" {
+	reply := workspace.ActiveSession().Messages[len(workspace.ActiveSession().Messages)-1]
+	if reply.Failed || reply.Mode != "live" || reply.Who != "GPT" || reply.Text != "预算通过" {
 		t.Fatalf("unexpected reply: %+v", reply)
 	}
-	if len(deltas) != 2 || deltas[0] != "预算" || deltas[1] != "通过" || workspace.Calls != 1 || workspace.Tokens != 23 {
-		t.Fatalf("unexpected deltas=%q calls=%d tokens=%d", deltas, workspace.Calls, workspace.Tokens)
+	if len(deltas) != 2 || deltas[0] != "预算" || deltas[1] != "通过" || workspace.ActiveSession().Calls != 1 || workspace.ActiveSession().Tokens != 23 {
+		t.Fatalf("unexpected deltas=%q calls=%d tokens=%d", deltas, workspace.ActiveSession().Calls, workspace.ActiveSession().Tokens)
 	}
 }

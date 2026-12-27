@@ -41,19 +41,27 @@ func runCommand(c *exec.Cmd) (string, error) {
 }
 func files(w *Workspace) []string {
 	var out []string
+	session := w.ActiveSession()
+	if session == nil {
+		return out
+	}
 	for _, t := range w.Tasks {
-		if t.Issue == w.Issue && t.Status != "merged" && t.Status != "discarded" {
+		if t.Issue == session.ID && t.Status != "merged" && t.Status != "discarded" {
 			out = append(out, t.Files...)
 		}
 	}
 	return out
 }
-func (a *App) work(q Request) error {
+func (a *App) work(q Request) (resultErr error) {
 	var err error
 	w := a.w()
+	session := w.ActiveSession()
+	if session == nil {
+		return errors.New("请先提出议题")
+	}
 	switch q.Op {
 	case "task":
-		if !w.Approved || q.Role < 0 || q.Role >= len(w.Roles) || q.Text == "" {
+		if !session.Approved || q.Role < 0 || q.Role >= len(w.Roles) || q.Text == "" {
 			return errors.New("议事须先获用户裁决，并指定角色与任务")
 		}
 		r := w.Roles[q.Role]
@@ -65,7 +73,7 @@ func (a *App) work(q Request) error {
 			return errors.New("共享工作区须有初始 Git commit 才能建任务工作树")
 		}
 		base := strings.TrimSpace(head)
-		id := fmt.Sprintf("%s-%d", w.Issue, len(w.Tasks)+1)
+		id := fmt.Sprintf("%s-%d", session.ID, len(w.Tasks)+1)
 		branch := "council/" + id
 		if !rid.MatchString(branch) {
 			return errors.New("分支名称无效")
@@ -77,7 +85,7 @@ func (a *App) work(q Request) error {
 		if _, e = run("git", "-C", w.Path, "worktree", "add", "-b", branch, dir, base); e != nil {
 			return fmt.Errorf("Git worktree 创建失败")
 		}
-		t := Task{ID: id, Issue: w.Issue, Name: r.Name, Model: r.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Status: "isolated", Decision: hash(w.Decision)}
+		t := Task{ID: id, Issue: session.ID, Name: r.Name, Model: a.route(r).role.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Status: "isolated", Decision: hash(session.Decision)}
 		w.Tasks = append(w.Tasks, t)
 		a.save("隔离工作树", r.Name+" / "+branch)
 		return nil
@@ -91,11 +99,28 @@ func (a *App) work(q Request) error {
 			return errors.New("任务状态不允许执行")
 		}
 		r := role(w, t.Name)
+		if !r.Write {
+			return errors.New("角色缺少工作树写入权限")
+		}
 		if !r.Run {
 			return errors.New("角色缺少代码执行权限")
 		}
-		context := "已裁决方案：" + w.Decision + "\n任务：" + t.Title + "\n仅在该工作树创建或修改必要源码。"
-		s, e := a.ask(r, "执行", t.Title, context, min(4000, w.MaxTokens-w.Tokens))
+		if !r.Read {
+			return errors.New("角色缺少方案读取权限")
+		}
+		if session.Calls >= w.MaxCalls || session.Tokens >= w.MaxTokens {
+			return errors.New("已达到议事预算上限")
+		}
+		context := "已裁决方案：" + session.Decision + "\n任务：" + t.Title + "\n仅在该工作树创建或修改必要源码。"
+		session.Calls++
+		defer func() {
+			if resultErr != nil {
+				a.save("任务生成失败", t.ID)
+			}
+		}()
+		route := a.route(r)
+		t.Model = route.role.Model
+		s, e := a.ask(route, "执行", t.Title, context, min(4000, w.MaxTokens-session.Tokens), q.TimeoutSec)
 		if e != nil {
 			return e
 		}
@@ -318,11 +343,11 @@ func (a *App) work(q Request) error {
 	}
 }
 func taskIndex(w *Workspace, id string) int {
-	if w == nil {
+	if w == nil || w.ActiveSession() == nil {
 		return -1
 	}
 	for i, t := range w.Tasks {
-		if t.ID == id && t.Issue == w.Issue {
+		if t.ID == id && t.Issue == w.ActiveSessionID {
 			return i
 		}
 	}

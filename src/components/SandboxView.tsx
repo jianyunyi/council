@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   FileCode2,
   FileDiff,
@@ -25,6 +25,7 @@ import { ModelBadgeIcon } from './ModelIcons';
 import { DiffViewer } from './DiffViewer';
 import { MorphSelect } from './MorphSelect';
 import { useI18n } from '../utils/i18n';
+import { PaneSeparator, usePaneHeightLimit, type ResizePane } from './PaneSeparator';
 
 interface SandboxViewProps {
   agents: AgentMember[];
@@ -32,6 +33,9 @@ interface SandboxViewProps {
   targetPrNumber?: number;
   autoRunTests?: boolean;
   terminalHistoryLimit?: number;
+  terminalHeight?: number;
+  resizePane?: ResizePane;
+  stopResizing?: () => void;
   onSelectAgent: (agentId: string) => void;
   onPushToPr: (agent: AgentMember) => number;
   onChangePermission: (agentId: string, permission: WorkspacePermission) => void;
@@ -49,6 +53,9 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
   targetPrNumber = 142,
   autoRunTests = true,
   terminalHistoryLimit = 2000,
+  terminalHeight,
+  resizePane,
+  stopResizing,
   onSelectAgent,
   onPushToPr,
   onChangePermission,
@@ -66,9 +73,9 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
   const [extraLogs, setExtraLogs] = useState<string[]>([]);
   const [terminalInput, setTerminalInput] = useState('');
   const [terminalOpen, setTerminalOpen] = useState(true);
-  const [terminalHeight, setTerminalHeight] = useState(172);
-  const [resizingTerminal, setResizingTerminal] = useState(false);
-  const viewportRef = useRef<HTMLDivElement>(null);
+  const [previewTerminalHeight, setPreviewTerminalHeight] = useState(172);
+  const { ref: viewportRef, limit: terminalLimit } = usePaneHeightLimit('terminal', 0.6);
+  const terminalSize = Math.min(terminalHeight ?? previewTerminalHeight, terminalLimit);
   const [pushedNotice, setPushedNotice] = useState<string | null>(null);
   const [copiedFile, setCopiedFile] = useState(false);
 
@@ -85,24 +92,6 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
     setPushedNotice(null);
     setCopiedFile(false);
   }, [activeAgentKey, activeBranchKey]);
-
-  useEffect(() => {
-    if (!resizingTerminal) return;
-    const onMove = (e: PointerEvent) => {
-      const vp = viewportRef.current;
-      if (!vp) return;
-      const rect = vp.getBoundingClientRect();
-      const nextH = Math.round(Math.min(360, Math.max(116, rect.bottom - e.clientY)));
-      setTerminalHeight(nextH);
-    };
-    const onUp = () => setResizingTerminal(false);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [resizingTerminal]);
 
   if (!activeAgent) {
     return (
@@ -385,12 +374,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
       </div>
 
       {/* Sandbox Workspace Viewport + Bottom Resizable Split Terminal */}
-      <div
-        ref={viewportRef}
-        className={`flex-1 min-h-0 overflow-hidden flex flex-col ${
-          resizingTerminal ? 'select-none cursor-row-resize' : ''
-        }`}
-      >
+      <div ref={viewportRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
         {tab === 'files' && (
           <div className="flex-1 min-h-0 overflow-hidden grid grid-cols-1 md:grid-cols-[230px_1fr]">
@@ -547,21 +531,12 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
         {/* Bottom Split Terminal Drawer (VS Code / Cursor style) */}
         {terminalOpen ? (
           <>
+            <PaneSeparator pane="terminal" size={terminalSize} limit={terminalLimit} controls="council-sandbox-terminal"
+              resize={resizePane ?? ((_, size) => setPreviewTerminalHeight(size ?? 172))}
+              onDragEnd={stopResizing ?? (() => {})} />
             <div
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="调整终端高度（双击重置）"
-              title="上下拖拽调整终端高度（双击重置）"
-              onPointerDown={() => setResizingTerminal(true)}
-              onDoubleClick={() => setTerminalHeight(172)}
-              className={`h-1.5 shrink-0 cursor-row-resize border-t border-[var(--border-hairline)] transition-colors ${
-                resizingTerminal
-                  ? 'bg-teal-600/35 dark:bg-[#00C29F]/35'
-                  : 'bg-[var(--surface-panel)] hover:bg-teal-600/20 dark:hover:bg-[#00C29F]/20'
-              }`}
-            />
-            <div
-              style={{ height: terminalHeight }}
+              id="council-sandbox-terminal"
+              style={{ height: terminalSize }}
               className="shrink-0 flex flex-col bg-[#0B0C0E] text-zinc-200 overflow-hidden"
             >
               <div className="px-4 py-1.5 bg-[#121418] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">

@@ -23,6 +23,7 @@ import { useI18n } from '../utils/i18n';
 interface ReviewViewProps {
   pullRequest: PullRequestItem | null;
   theme: ThemeMode;
+  actionLabel?: string;
   onApprovePr: (prId: string) => void;
   onApplyRecommendation: (prId: string, recId: string) => void;
   onNavigateView: (view: WorkspaceView) => void;
@@ -40,6 +41,7 @@ interface ReviewViewProps {
 export const ReviewView: React.FC<ReviewViewProps> = ({
   pullRequest,
   theme,
+  actionLabel,
   onApprovePr,
   onApplyRecommendation,
   onNavigateView,
@@ -263,7 +265,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             <button
               type="button"
               onClick={() => onApprovePr(pullRequest.id)}
-              disabled={pullRequest.status === 'approved'}
+              disabled={!actionLabel || pullRequest.status === 'approved'}
               className={`press-scale inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
                 pullRequest.status === 'approved'
                   ? 'bg-[var(--surface-panel)] text-emerald-700 dark:text-[#00C29F] border border-[var(--border-hairline)] cursor-default'
@@ -272,7 +274,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>
-                {pullRequest.status === 'approved' ? 'PR Merged' : 'Approve & Merge'}
+                {actionLabel || t('只读评审', 'Read-only review')}
               </span>
             </button>
           </div>

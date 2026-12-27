@@ -837,3 +837,24 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
     scroll-behavior: auto !important;
   }
 }
+
+
+@layer components {
+  .welcome { @apply flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center text-sm; }
+  #root > .welcome { @apply min-h-dvh; }
+  .tools { @apply flex flex-wrap items-center gap-2 px-4 py-2 text-xs border-b border-[var(--border-hairline)] text-[var(--text-secondary)]; }
+  .tools > span { @apply mr-auto truncate; }
+  .tools button, .outline-button, .approve-button { @apply cursor-pointer rounded-[10px] px-3 py-2 font-medium text-xs disabled:opacity-50 disabled:cursor-default; }
+  .tools button, .outline-button { @apply bg-[var(--fill-1)] hover:bg-[var(--fill-2)] border border-[var(--border-hairline)] text-[var(--text-primary)]; }
+  .approve-button, main > .tools button:last-child { @apply bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] hover:opacity-90; }
+  .modal-scrim { @apply fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4; }
+  .modal { @apply w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-5 text-sm shadow-xl; }
+  .modal-head { @apply flex items-center justify-between mb-4 font-semibold; }
+  .modal-head button { @apply cursor-pointer p-1; }
+  .dialog-form { @apply grid gap-4 text-xs text-[var(--text-secondary)]; }
+  .dialog-form label { @apply grid gap-1.5; }
+  .dialog-form input:not([type=checkbox]), .dialog-form select, .dialog-form textarea { @apply w-full min-w-0 text-[var(--text-primary)] bg-[var(--surface-panel)] rounded-lg px-3 py-2 border border-[var(--border-hairline)] focus:outline-teal-600; }
+  .dialog-form .permission-toggle { @apply flex items-center gap-2; }
+  .dialog-actions { @apply flex justify-end gap-2; }
+  .field-grid, .permission-grid { @apply grid grid-cols-2 gap-3; }
+}

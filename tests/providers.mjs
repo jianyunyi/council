@@ -1,0 +1,153 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { respond } from '../adapter/bridge.mjs';
+
+async function gateway(t, handler) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const part of req) raw += part;
+    requests.push({ url: req.url, headers: req.headers, body: raw && JSON.parse(raw) });
+    handler(res, req);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  async function run(path, options = {}) {
+    const events = [];
+    await respond(
+      { Base: base + path, Model: 'test', Stage: '提案', Role: '评审', Limit: 256, ...options },
+      (event) => events.push(event),
+    );
+    return events;
+  }
+  return { requests, run };
+}
+
+test('offline simulation still streams the full answer without a provider', async () => {
+  const events = [];
+  await respond({ Stage: '提案', Text: '离线议题' }, (event) => events.push(event));
+  const result = events.pop();
+  assert.equal(result.Done, true);
+  assert.match(result.Text, /离线议题/);
+  assert.equal(result.Text, events.map((event) => event.Delta).join(''));
+});
+
+test('OpenAI accepts usage sent after the final choice', async (t) => {
+  const { requests, run } = await gateway(t, (res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n');
+    res.end('data: {"choices":[],"usage":{"total_tokens":25}}\n\ndata: [DONE]');
+  });
+  const events = await run('/v1', { Provider: 'gpt' });
+  assert.equal(requests[0].body.stream_options.include_usage, true);
+  assert.equal(events.at(-1).Usage, 25);
+});
+
+test('Anthropic messages stream only public text and sum cumulative input and output once', async (t) => {
+  const { requests, run } = await gateway(t, (res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(
+      'event: message_start\r\ndata: {"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":1}}}\r\n\r\n',
+    );
+    res.write(
+      'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}\n\n',
+    );
+    const bytes = Buffer.from(
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"通过"}}\n\n',
+    );
+    const split = bytes.indexOf('通') + 1;
+    res.write(bytes.subarray(0, split));
+    res.write(bytes.subarray(split));
+    res.end(
+      'data: {"type":"message_delta","usage":{"output_tokens":4}}\n\ndata: {"type":"message_stop"}',
+    );
+  });
+  const events = await run('/v1/', { Provider: 'claude', Key: 'test-key', Context: '材料' });
+  assert.deepEqual(events, [{ Delta: '通过' }, { Done: true, Text: '通过', Usage: 13 }]);
+  const { url, headers, body } = requests[0];
+  assert.equal(url, '/v1/messages');
+  assert.equal(headers['x-api-key'], 'test-key');
+  assert.equal(headers.authorization, undefined);
+  assert.equal(headers['anthropic-version'], '2023-06-01');
+  assert.match(body.system, /评审/);
+  assert.equal(body.messages.length, 1);
+  assert.equal(body.messages[0].role, 'user');
+  assert.match(body.messages[0].content, /材料/);
+  assert.equal(body.max_tokens, 256);
+});
+
+test('Ollama native chat and model discovery use NDJSON and tags', async (t) => {
+  const { requests, run } = await gateway(t, (res, req) => {
+    if (req.method === 'GET')
+      return res.end('{"models":[{"name":"llama:latest"},{"model":"qwen"},{"name":"qwen"}]}');
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    res.write('{"message":{"thinking":"private","content":"hello "},"done":false}\n');
+    res.end('{"message":{"content":"world"},"done":true,"prompt_eval_count":4,"eval_count":2}');
+  });
+  const events = await run('/v1', { Provider: 'ollama' });
+  assert.deepEqual(events, [
+    { Delta: 'hello ' },
+    { Delta: 'world' },
+    { Done: true, Text: 'hello world', Usage: 6 },
+  ]);
+  assert.equal(requests[0].url, '/api/chat');
+  assert.equal(requests[0].body.options.num_predict, 256);
+  assert.equal(requests[0].body.stream, true);
+  const models = await run('/api/chat', { Stage: 'models' });
+  assert.equal(requests[1].url, '/api/tags');
+  assert.deepEqual(JSON.parse(models[0].Text), ['llama:latest', 'qwen']);
+});
+
+test('full endpoints, configurable roots and legacy gateways preserve the intended paths', async (t) => {
+  const { requests, run } = await gateway(t, (res, req) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET') return res.end('{"data":[{"id":"x"},"y"]}');
+    if (req.url.endsWith('/messages'))
+      return res.end(
+        '{"content":[{"type":"thinking","text":"private"},{"type":"text","text":"ok"}],"usage":{"input_tokens":4,"output_tokens":1}}',
+      );
+    res.end(
+      '{"choices":[{"message":{"reasoning_content":"private","content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}',
+    );
+  });
+  for (const [base, provider, path] of [
+    ['/v1beta/openai/chat/completions/', 'gemini', '/v1beta/openai/chat/completions'],
+    ['/proxy/v1/models', 'custom', '/proxy/v1/chat/completions'],
+    ['/v1/messages', 'custom', '/v1/messages'],
+    ['', 'claude', '/v1/messages'],
+    ['', 'custom', '/v1/chat/completions'],
+    ['/v1/magpie', '', '/v1/magpie/chat/completions'],
+  ]) {
+    const events = await run(base, { Provider: provider });
+    assert.equal(requests.at(-1).url, path);
+    assert.deepEqual(events, [{ Delta: 'ok' }, { Done: true, Text: 'ok', Usage: 5 }]);
+  }
+  const models = await run('/compatible-mode/v1/chat/completions', { Stage: 'models' });
+  assert.equal(requests.at(-1).url, '/compatible-mode/v1/models');
+  assert.deepEqual(JSON.parse(models[0].Text), ['x', 'y']);
+});
+
+test('gateway rejects public HTTP, redirects, incomplete responses, private errors and timeouts', async (t) => {
+  await assert.rejects(respond({ Base: 'http://example.invalid' }), /HTTPS/);
+  const { requests, run } = await gateway(t, (res, req) => {
+    if (req.url.startsWith('/redirect')) {
+      res.writeHead(307, { Location: '/unexpected' });
+      return res.end();
+    }
+    if (req.url.startsWith('/stall')) return;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (req.url.startsWith('/failed'))
+      return res.end('data: {"error":{"message":"private information"}}\n\n');
+    res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+  });
+  await assert.rejects(run('/redirect'));
+  assert.equal(requests.length, 1);
+  await assert.rejects(run('/partial'), /中途断开/);
+  await assert.rejects(run('/failed'), /^Error: 网关返回错误$/);
+  await assert.rejects(run('/stall', { TimeoutSec: 1 }), /超时/);
+});

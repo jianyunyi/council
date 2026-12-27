@@ -34,7 +34,7 @@ func (a *App) restoreAudit() {
 }
 func jsonUnmarshal(b string, v any) error { return json.Unmarshal([]byte(b), v) }
 func export(w *Workspace, home string) error {
-	p := filepath.Join(w.Path, ".council", "audit", w.Issue+".jsonl")
+	p := filepath.Join(w.Path, ".council", "audit", "workspace.jsonl")
 	if e := os.MkdirAll(filepath.Dir(p), 0750); e != nil {
 		return e
 	}
