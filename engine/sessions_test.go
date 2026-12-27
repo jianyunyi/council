@@ -330,3 +330,49 @@ func TestExecuteRechecksPermissionsAfterSessionSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigurableMaxRetriesAndUpstreamErrorReason(t *testing.T) {
+	srv := failedGateway(t)
+	app := open(t.TempDir())
+	defer app.db.Close()
+	w := &Workspace{
+		Roles:      append([]Role(nil), defaultRoles...),
+		MaxRounds:  3,
+		MaxCalls:   8,
+		MaxTokens:  5000,
+		MaxRetries: 2,
+		AutoRetry:  false,
+	}
+	app.Spaces = []*Workspace{w}
+	if err := app.handle(Request{Op: "start", Text: "check retries"}); err != nil {
+		t.Fatal(err)
+	}
+	app.Base = srv
+	if err := app.handle(Request{Op: "step"}); err != nil {
+		t.Fatal(err)
+	}
+	s := w.ActiveSession()
+	first := s.Messages[len(s.Messages)-1]
+	if !first.Failed || !first.Retryable || first.Attempts != 1 || first.MaxRetries != 2 || !strings.Contains(first.Error, "HTTP 503") {
+		t.Fatalf("expected error reason and retry metadata, got: %+v", first)
+	}
+	// 1st manual retry (attempt 2 of max 2 retries -> still retryable)
+	if err := app.handle(Request{Op: "again", Role: 0}); err != nil {
+		t.Fatal(err)
+	}
+	second := s.Messages[len(s.Messages)-1]
+	if !second.Failed || !second.Retryable || second.Attempts != 2 || !strings.Contains(second.Text, "HTTP 503") {
+		t.Fatalf("expected second attempt to remain retryable with reason, got: %+v", second)
+	}
+	// 2nd manual retry (attempt 3 -> exhausted 2/2 retries)
+	if err := app.handle(Request{Op: "again", Role: 0}); err != nil {
+		t.Fatal(err)
+	}
+	third := s.Messages[len(s.Messages)-1]
+	if !third.Failed || third.Retryable || third.Attempts != 3 || !strings.Contains(third.Text, "最大重试次数（2/2）") {
+		t.Fatalf("expected third attempt to exhaust max retries, got: %+v", third)
+	}
+	if err := app.handle(Request{Op: "again", Role: 0}); err == nil {
+		t.Fatal("expected retry beyond MaxRetries to be rejected")
+	}
+}

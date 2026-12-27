@@ -126,6 +126,7 @@ export default function Desktop() {
     setDocumentIndex({ database: response.Database, files: response.Documents ?? [] });
   };
   const [view, setView] = useState("deliberation");
+  const [browserOpened, setBrowserOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
@@ -456,6 +457,7 @@ export default function Desktop() {
     }));
   const nav = (v, id) => {
     if (id != null) selectAgent(id);
+    if (v === "browser") setBrowserOpened(true);
     setView(v);
     showDrawer(false);
   };
@@ -650,7 +652,14 @@ export default function Desktop() {
       timestamp: minutes(m.At),
       phase: phases[stages.indexOf(m.Stage)] || "proposal",
       ...toReplyPreview(m, settings.inlineCodeDiff),
-      liveMeta: m.Mode && m.Model ? { mode: m.Mode, modelUsed: m.Model } : undefined,
+      liveMeta: m.Mode && m.Model ? {
+        mode: m.Mode,
+        modelUsed: m.Model,
+        errorReason: m.Error || undefined,
+        attempts: m.Attempts || undefined,
+        maxRetries: m.MaxRetries || undefined,
+        retryable: Boolean(m.Retryable),
+      } : undefined,
       reaction: messageReactions[m.At],
     }));
   const outgoing = sendingPrompt?.workspace === w?.Path && sendingPrompt?.session === activeSession?.ID
@@ -873,7 +882,23 @@ export default function Desktop() {
           {error} ×
         </button>
       )}
-      {!w ? (
+      {!w && view === "browser" ? (
+        <div className="flex-1 min-h-0 flex p-1.5 overflow-hidden">
+          <main className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col rounded-[24px] bg-[var(--surface-card)] border border-[var(--border-hairline)]">
+            <Suspense fallback={loadingView}>
+              <BrowserView
+                agents={[]}
+                covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
+                onSendToChat={(url, title) => {
+                  setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
+                  openWorkspace(false);
+                }}
+                onOpenSandbox={() => openWorkspace(false)}
+              />
+            </Suspense>
+          </main>
+        </div>
+      ) : !w ? (
         <div className="welcome">
           <CouncilBrandIcon className="size-12" />
           <h1 className="font-bold text-2xl">AI Council</h1>
@@ -893,19 +918,21 @@ export default function Desktop() {
             </button>
           </div>
         </div>
-      ) : view === "worktrees" ? (
-        <Suspense fallback={loadingView}>
-        <WorktreeView tasks={tasks} events={localEvents} agents={agents}
-          waitWasteThresholdSec={settings.waitWasteThresholdSec}
-          onOpenSandbox={(id) => nav("sandbox",id)} onInspectAgent={inspect}
-          onSelectTask={(item) => {
-          setSelectedTask(item.ID);
-          setSelectedReviewId(item.ID);
-          nav("review");
-        }} />
-        </Suspense>
       ) : (
-        <div className="flex-1 min-h-0 flex p-1.5 gap-1.5 overflow-hidden">
+        <>
+          {view === "worktrees" && (
+            <Suspense fallback={loadingView}>
+            <WorktreeView tasks={tasks} events={localEvents} agents={agents}
+              waitWasteThresholdSec={settings.waitWasteThresholdSec}
+              onOpenSandbox={(id) => nav("sandbox",id)} onInspectAgent={inspect}
+              onSelectTask={(item) => {
+              setSelectedTask(item.ID);
+              setSelectedReviewId(item.ID);
+              nav("review");
+            }} />
+            </Suspense>
+          )}
+          <div className={view === "worktrees" ? "hidden" : "flex-1 min-h-0 flex p-1.5 gap-1.5 overflow-hidden"}>
           {w ? (
             <LeftSidebar
               density={settings.density}
@@ -1068,6 +1095,19 @@ export default function Desktop() {
                     setSendingPrompt({ value, session: activeSession?.ID, workspace: w.Path, at: new Date() });
                     void call("mention", { Role: Number(target.id), Text: value });
                   } : undefined}
+                  onRetrySeat={
+                    messages.at(-1)?.Retryable &&
+                    messages.at(-1).Issue === activeSession?.ID &&
+                    !busy &&
+                    activeSession.Calls < w.MaxCalls &&
+                    activeSession.Tokens < w.MaxTokens &&
+                    roles.some((r) => r.Read && r.Name === messages.at(-1).Who)
+                      ? () => {
+                          speak(messages.at(-1).Who);
+                          call("again", { Role: messages.at(-1).RetryRole });
+                        }
+                      : undefined
+                  }
                   replyingTo={reply}
                   onSetReplyingTo={quote}
                   onToggleReaction={toggleReaction}
@@ -1156,23 +1196,26 @@ export default function Desktop() {
                     onManualGitHubSync={() => syncGitHub()}
                   />
               )}
-              {view === "browser" && (
-                <BrowserView
-                  agents={agents}
-                  covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
-                  onSendToChat={(url, title) => {
-                    setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
-                    nav("deliberation");
-                  }}
-                  onOpenSandbox={(id) => nav("sandbox", id)}
-                />
+              {(browserOpened || view === "browser") && (
+                <div className={view === "browser" ? "h-full flex flex-col" : "hidden"}>
+                  <BrowserView
+                    agents={agents}
+                    covered={view !== "browser" || Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
+                    onSendToChat={(url, title) => {
+                      setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
+                      nav("deliberation");
+                    }}
+                    onOpenSandbox={(id) => nav("sandbox", id)}
+                  />
+                </div>
               )}
               </Suspense>
             </div>
           </main>
           {view === "review" && !rightPanelCollapsed && <PaneSeparator pane="right" size={sizes.right} resize={resizePane} onDragEnd={stopResizing} className="hidden xl:grid" />}
           {view === "review" && <div className="hidden xl:block min-h-0 overflow-hidden shrink-0">{right}</div>}
-        </div>
+          </div>
+        </>
       )}
       {drawer && (
         <div
@@ -1193,27 +1236,39 @@ export default function Desktop() {
                 MaxCalls: Number(data.get("MaxCalls")),
                 MaxTokens: Number(data.get("MaxTokens")),
                 MaxRounds: Number(data.get("MaxRounds")),
+                MaxRetries: Number(data.get("MaxRetries")),
+                AutoRetry: data.get("AutoRetry") === "on",
                 Text: w.Exclude,
               });
               if (res && !res.Error) setModal("");
             }}
           >
             {[
-              ["MaxCalls", "请求数"],
-              ["MaxTokens", "Token 上限"],
-              ["MaxRounds", "轮次"],
-            ].map(([k, label]) => (
+              ["MaxCalls", "请求数", 1, undefined],
+              ["MaxTokens", "Token 上限", 128, undefined],
+              ["MaxRounds", "轮次", 1, undefined],
+              ["MaxRetries", "最大重试次数", 0, 5],
+            ].map(([k, label, minVal, maxVal]) => (
               <label key={k}>
                 {label}
                 <input
                   name={k}
                   required
                   type="number"
-                  min={k === "MaxTokens" ? 128 : 1}
-                  defaultValue={w[k]}
+                  min={minVal}
+                  max={maxVal}
+                  defaultValue={k === "MaxRetries" ? (w.MaxRetries ?? 2) : w[k]}
                 />
               </label>
             ))}
+            <label className="permission-toggle">
+              <input
+                name="AutoRetry"
+                type="checkbox"
+                defaultChecked={Boolean(w.AutoRetry)}
+              />
+              <span>上游报错或超时时先自动重试（最多按最大重试次数执行）</span>
+            </label>
             <button className="approve-button">保存</button>
           </form>
         </Modal>

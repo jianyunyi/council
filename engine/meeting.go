@@ -65,6 +65,7 @@ func (a *App) create(q Request) error {
 		Name: q.Text, Path: p, Branch: strings.TrimSpace(branch),
 		Description: strings.TrimSpace(q.Description), AccentHex: q.AccentHex,
 		Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 12, MaxTokens: 10000,
+		MaxRetries: 2, AutoRetry: true,
 		Exclude: ".env,.env.*,**/*secret*,**/*credential*,**/*token*",
 	}
 	a.Spaces = append(a.Spaces, w)
@@ -76,8 +77,13 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	if timeoutSec < 10 || timeoutSec > 300 {
 		timeoutSec = 90
 	}
+	autoRetries := 0
+	if w := a.w(); w != nil && w.AutoRetry && stage != "models" && w.MaxRetries > 0 {
+		autoRetries = min(5, w.MaxRetries)
+	}
 	req := map[string]any{
 		"Base": route.base, "Key": route.key, "Provider": route.provider, "TimeoutSec": timeoutSec,
+		"AutoRetries": autoRetries,
 		"Model": route.role.Model, "Role": route.role.Name, "Skill": route.role.Skill,
 		"Stage": stage, "Text": topic, "Context": context, "Limit": limit,
 	}
@@ -142,17 +148,18 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			}
 		}
 	}
+	var stderrBuf bytes.Buffer
 	cmd := exec.CommandContext(contextpkg(), node, bridge)
 	configureBackgroundProcess(cmd)
 	cmd.Dir = runDir
 	cmd.Stdin = bytes.NewReader(data)
-	cmd.Stderr = &bytes.Buffer{}
+	cmd.Stderr = &stderrBuf
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
 		return "", errors.New("模型桥接不可用")
 	}
 	if e = cmd.Start(); e != nil {
-		return "", fmt.Errorf("网关连接失败")
+		return "", fmt.Errorf("网关启动失败：%w", e)
 	}
 	var result struct {
 		Done  bool
@@ -166,6 +173,9 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	for scan.Scan() {
 		var v struct {
 			Delta          string
+			RetryAttempt   int
+			MaxRetries     int
+			Reason         string
 			Done           bool
 			Text           string
 			Usage          int
@@ -178,7 +188,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			_ = cmd.Wait()
 			return "", errors.New("模型响应格式无效")
 		}
-		if route.key != "" && (strings.Contains(v.Text, route.key) || strings.Contains(v.Error, route.key) || strings.Contains(v.Delta, route.key)) {
+		if route.key != "" && (strings.Contains(v.Text, route.key) || strings.Contains(v.Error, route.key) || strings.Contains(v.Delta, route.key) || strings.Contains(v.Reason, route.key)) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			return "", errors.New("模型响应包含凭据，已阻止显示")
@@ -193,6 +203,9 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 				toolSession.Calls++
 			}
 			toolState.Unlock()
+		}
+		if v.RetryAttempt > 0 && stage != "models" {
+			a.send(fmt.Sprintf("（第 %d/%d 次自动重试：%s）\n", v.RetryAttempt, v.MaxRetries, v.Reason))
 		}
 		if v.Delta != "" && stage != "models" {
 			a.send(v.Delta)
@@ -213,7 +226,20 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 		return "", errors.New("模型响应中断")
 	}
 	if e = cmd.Wait(); e != nil {
-		return "", errors.New("模型连接失败")
+		if result.Error != "" {
+			return "", errors.New(result.Error)
+		}
+		stderrText := strings.TrimSpace(stderrBuf.String())
+		if route.key != "" && stderrText != "" {
+			stderrText = strings.ReplaceAll(stderrText, route.key, "[REDACTED]")
+		}
+		if stderrText != "" {
+			if len(stderrText) > 200 {
+				stderrText = stderrText[:200]
+			}
+			return "", fmt.Errorf("模型连接失败：%s", stderrText)
+		}
+		return "", fmt.Errorf("模型连接失败（%v）", e)
 	}
 	if result.Error != "" {
 		return "", errors.New(result.Error)
@@ -314,6 +340,15 @@ func (a *App) meeting(q Request) error {
 	index, request := q.Role, session.Topic
 	var stage string
 	var delegated bool
+	maxRetries := w.MaxRetries
+	if maxRetries <= 0 {
+		// Preserve 1 default manual retry for unconfigured/legacy workspaces
+		maxRetries = 1
+	}
+	if maxRetries > 5 {
+		maxRetries = 5
+	}
+	attemptCount := 1
 	switch q.Op {
 	case "mention":
 		if q.Text == "" {
@@ -333,11 +368,26 @@ func (a *App) meeting(q Request) error {
 		}
 		last := &session.Messages[n-1]
 		if !last.Failed || !last.Retryable || last.RetryRole != index || last.Who != w.Roles[index].Name || last.Issue != session.ID {
-			return errors.New("只能重试最后失败的席位一次")
+			return errors.New(fmt.Sprintf("已达最大重试次数（%d/%d）或当前没有可重试的失败席位", max(0, last.Attempts-1), maxRetries))
 		}
 		stage = last.Stage
-		if prev := session.Messages[n-2]; prev.Who == "我" && (prev.Stage == "委派" || prev.Stage == "私聊") {
-			delegated, request = true, prev.Text
+		if last.Attempts > 0 {
+			attemptCount = last.Attempts + 1
+		} else {
+			attemptCount = 2
+		}
+		if last.Delegated {
+			delegated = true
+			for i := n - 2; i >= 0; i-- {
+				prev := session.Messages[i]
+				if prev.Issue != session.ID {
+					break
+				}
+				if prev.Who == "我" {
+					request = prev.Text
+					break
+				}
+			}
 		}
 	case "step":
 		seats := session.Seats
@@ -399,16 +449,30 @@ func (a *App) meeting(q Request) error {
 		action = "用户提及角色"
 	}
 	if err != nil {
+		reason := strings.TrimSpace(err.Error())
+		if reason == "" {
+			reason = "未知上游错误"
+		}
+		if route.key != "" {
+			reason = strings.ReplaceAll(reason, route.key, "[REDACTED]")
+		}
+		retriesUsed := attemptCount - 1
 		message.Failed, message.Mode = true, "error"
-		message.Text = "席位重试失败，已记录缺席。"
-		action = "席位重试失败"
-		if q.Op != "again" {
+		message.Error = reason
+		message.Attempts = attemptCount
+		message.MaxRetries = maxRetries
+		if retriesUsed < maxRetries {
+			remaining := maxRetries - retriesUsed
 			message.Retryable, message.RetryRole = true, index
-			message.Text = "席位暂不可用，可重试一次。"
+			message.Text = fmt.Sprintf("请求上游模型失败（原因：%s）。当前可继续手动重试（剩余 %d/%d 次）。", reason, remaining, maxRetries)
 			action = "席位失败"
 			if delegated {
 				action = "提及席位失败"
 			}
+		} else {
+			message.Retryable = false
+			message.Text = fmt.Sprintf("席位重试失败，已达最大重试次数（%d/%d），已记录缺席。错误原因：%s", retriesUsed, maxRetries, reason)
+			action = "席位重试失败"
 		}
 	} else if !delegated && stage == "方案合并" {
 		session.Decision = answer

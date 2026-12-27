@@ -116,14 +116,14 @@ func (a *App) work(q Request) (resultErr error) {
 		session.Calls++
 		defer func() {
 			if resultErr != nil {
-				a.save("任务生成失败", t.ID)
+				a.save("任务生成失败", t.ID+": "+resultErr.Error())
 			}
 		}()
 		route := a.route(r)
 		t.Model = route.role.Model
 		s, e := a.ask(route, "执行", t.Title, context, min(4000, w.MaxTokens-session.Tokens), q.TimeoutSec)
 		if e != nil {
-			return e
+			return fmt.Errorf("AI 生成任务变更失败：%w", e)
 		}
 		var plan struct {
 			Files []struct{ Path, Content string }

@@ -25,6 +25,8 @@ type Message struct {
 	Who, Model, Stage, Text, At, Issue, Mode string
 	Failed, Retryable                        bool
 	RetryRole                                int
+	Error                                    string `json:",omitempty"`
+	Attempts, MaxRetries                     int    `json:",omitempty"`
 	ReplyTo                                  string `json:",omitempty"`
 	Delegated                                bool   `json:",omitempty"`
 }
@@ -54,6 +56,8 @@ type Workspace struct {
 	Tasks                          []Task
 	Events                         []Event
 	MaxCalls, MaxTokens, MaxRounds int
+	MaxRetries                     int
+	AutoRetry                      bool
 	Files                          []string
 }
 
@@ -210,6 +214,8 @@ type Request struct {
 	ReplyTo                              string
 	Provider                             Provider
 	TimeoutSec                           int
+	MaxRetries                           *int
+	AutoRetry                            *bool
 	Branch, Description, AccentHex       string
 	Seats                                []int
 	Op, Path, Text, ID, Base, Key        string
@@ -421,9 +427,18 @@ func (a *App) handle(q Request) error {
 		if q.MaxCalls < 1 || q.MaxRounds < 1 || q.MaxTokens < 128 {
 			return errors.New("预算无效")
 		}
+		if q.MaxRetries != nil && (*q.MaxRetries < 0 || *q.MaxRetries > 5) {
+			return errors.New("最大重试次数须在 0~5 之间")
+		}
 		w.MaxCalls = q.MaxCalls
 		w.MaxRounds = q.MaxRounds
 		w.MaxTokens = q.MaxTokens
+		if q.MaxRetries != nil {
+			w.MaxRetries = *q.MaxRetries
+		}
+		if q.AutoRetry != nil {
+			w.AutoRetry = *q.AutoRetry
+		}
 		w.Exclude = q.Text
 		a.save("议事设置", "")
 		return nil

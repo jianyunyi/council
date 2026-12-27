@@ -1,7 +1,8 @@
 use serde_json::json;
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder},
-    Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl,
+    Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    Position, Rect, Size, Url, Webview, WebviewUrl,
 };
 
 fn allowed(url: &Url) -> bool {
@@ -13,20 +14,34 @@ fn allowed(url: &Url) -> bool {
         })
 }
 
+fn allowed_navigation(url: &Url) -> bool {
+    url.as_str() == "about:blank" || allowed(url)
+}
+
 fn address(url: Option<String>) -> Result<Url, String> {
     url.and_then(|url| Url::parse(&url).ok())
         .filter(allowed)
         .ok_or_else(|| "内置浏览器仅支持不含凭据的网页地址".into())
 }
 
-fn rectangle(bounds: Option<[f64; 4]>) -> Result<(LogicalPosition<f64>, LogicalSize<f64>), String> {
+fn rectangle(bounds: Option<[f64; 4]>, physical: bool) -> Result<(Position, Size), String> {
     let [x, y, width, height] = bounds.ok_or("缺少浏览区域坐标")?;
     if [x, y, width, height].into_iter().any(|v| !(0.0..=32_768.0).contains(&v))
         || width < 1.0 || height < 1.0
     {
         return Err("浏览区域坐标无效".into());
     }
-    Ok((LogicalPosition::new(x, y), LogicalSize::new(width, height)))
+    if physical {
+        Ok((
+            Position::Physical(PhysicalPosition::new(x.round() as i32, y.round() as i32)),
+            Size::Physical(PhysicalSize::new(width.round() as u32, height.round() as u32)),
+        ))
+    } else {
+        Ok((
+            Position::Logical(LogicalPosition::new(x, y)),
+            Size::Logical(LogicalSize::new(width, height)),
+        ))
+    }
 }
 
 #[tauri::command]
@@ -36,6 +51,7 @@ pub async fn browser_view(
     action: String,
     url: Option<String>,
     bounds: Option<[f64; 4]>,
+    physical: Option<bool>,
 ) -> Result<(), String> {
     if webview.label() != "main" || !label.strip_prefix("browser-").is_some_and(|id| {
         !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
@@ -43,15 +59,16 @@ pub async fn browser_view(
         return Err("浏览视图标识无效".into());
     }
     let app = webview.app_handle();
+    let is_physical = physical.unwrap_or(false);
     if action == "open" {
         let url = address(url)?;
-        let (position, size) = rectangle(bounds)?;
+        let (position, size) = rectangle(bounds, is_physical)?;
         let popup_app = app.clone();
         let popup_label = label.clone();
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
             .incognito(true)
             .disable_drag_drop_handler()
-            .on_navigation(allowed)
+            .on_navigation(allowed_navigation)
             .on_permission_request(|_, _| PermissionResponse::Deny)
             .on_download(|_, _| false)
             .on_new_window(move |url, _| {
@@ -88,8 +105,8 @@ pub async fn browser_view(
         "close" => page.close(),
         "hide" => page.hide(),
         "bounds" => {
-            let (position, size) = rectangle(bounds)?;
-            page.set_bounds(Rect { position: position.into(), size: size.into() }).and_then(|_| page.show())
+            let (position, size) = rectangle(bounds, is_physical)?;
+            page.set_bounds(Rect { position, size }).and_then(|_| page.show())
         }
         "navigate" => page.navigate(address(url)?),
         "reload" => page.reload(),

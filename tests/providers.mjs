@@ -151,3 +151,37 @@ test('gateway rejects public HTTP, redirects, incomplete responses, private erro
   await assert.rejects(run('/failed'), /^Error: 网关返回错误$/);
   await assert.rejects(run('/stall', { TimeoutSec: 1 }), /超时/);
 });
+
+test('gateway retries transient 503 up to AutoRetries, avoids retrying 401, and redacts API key in error detail', async (t) => {
+  let count503 = 0;
+  let count401 = 0;
+  const { run } = await gateway(t, (res, req) => {
+    if (req.url.startsWith('/auth-fail')) {
+      count401++;
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end('{"error":{"message":"Invalid key sk-secret-999"}}');
+    }
+    count503++;
+    if (count503 === 2) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    }
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end('{"error":{"message":"upstream busy"}}');
+  });
+
+  await assert.rejects(
+    run('/auth-fail/v1', { Key: 'sk-secret-999', AutoRetries: 2 }),
+    (err) => {
+      assert.match(err.message, /HTTP 401：Invalid key \[REDACTED\]/);
+      assert.ok(!err.message.includes('sk-secret-999'));
+      return true;
+    },
+  );
+  assert.equal(count401, 1);
+
+  const recovered = await run('/flaky/v1', { AutoRetries: 2 });
+  assert.equal(count503, 2);
+  assert.equal(recovered.some((e) => e.RetryAttempt === 1 && e.MaxRetries === 2), true);
+  assert.equal(recovered.at(-1).Text, 'recovered');
+});
