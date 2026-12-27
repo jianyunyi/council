@@ -147,6 +147,10 @@ export interface DeliberationMessage {
     providerName?: string;
     modelUsed?: string;
     resolvedUrl?: string;
+    errorReason?: string;
+    attempts?: number;
+    maxRetries?: number;
+    retryable?: boolean;
   };
 }
 

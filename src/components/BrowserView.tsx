@@ -45,13 +45,15 @@ interface BrowserBookmark {
 interface BrowserViewProps {
   agents: AgentMember[];
   covered?: boolean;
+  openUrlRequest?: { url: string; nonce: number } | null;
   onSendToChat: (url: string, title: string) => void;
   onOpenSandbox: (agentId: string) => void;
 }
 
 type ViewportMode = 'desktop' | 'tablet' | 'mobile';
 
-const BOOKMARKS_KEY = 'ai-council-browser-bookmarks-v1';
+const BOOKMARKS_KEY = 'ai-council-browser-bookmarks-v2';
+const LEGACY_BOOKMARKS_KEY = 'ai-council-browser-bookmarks-v1';
 
 const DEFAULT_BOOKMARKS: BrowserBookmark[] = [
   {
@@ -61,10 +63,10 @@ const DEFAULT_BOOKMARKS: BrowserBookmark[] = [
     note: '快捷导航与沙盒预览',
   },
   {
-    id: 'bm-wiki',
-    title: 'Wikipedia',
-    url: 'https://en.wikipedia.org/wiki/Multi-agent_system',
-    note: '多智能体系统词条',
+    id: 'bm-bing',
+    title: 'Bing 搜索',
+    url: 'https://www.bing.com',
+    note: '直连网页与技术文档搜索',
   },
   {
     id: 'bm-github-docs',
@@ -73,10 +75,10 @@ const DEFAULT_BOOKMARKS: BrowserBookmark[] = [
     note: 'GitHub 开发与 API 文档',
   },
   {
-    id: 'bm-osm',
-    title: 'OpenStreetMap',
-    url: 'https://www.openstreetmap.org/export/embed.html',
-    note: '可嵌入地图视图',
+    id: 'bm-mdn',
+    title: 'MDN Web Docs',
+    url: 'https://developer.mozilla.org/zh-CN/',
+    note: 'Web 标准与前端开发文档',
   },
   {
     id: 'bm-tauri',
@@ -124,10 +126,10 @@ function normalizeUrl(raw: string): { ok: true; url: string } | { ok: false; err
     }
   }
 
-  // Fallback to Wikipedia search for plain text queries.
+  // Fallback to Bing search for plain text queries.
   return {
     ok: true,
-    url: `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(trimmed)}`,
+    url: `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}`,
   };
 }
 
@@ -149,6 +151,7 @@ function deriveTitleFromUrl(url: string, agents: AgentMember[]): string {
 export const BrowserView: React.FC<BrowserViewProps> = ({
   agents,
   covered = false,
+  openUrlRequest,
   onSendToChat,
   onOpenSandbox,
 }) => {
@@ -166,13 +169,22 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const [addressDraft, setAddressDraft] = useState('council://home');
   const [addressError, setAddressError] = useState('');
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
-  const [reloadNonce, setReloadNonce] = useState(0);
+  const [reloadByTab, setReloadByTab] = useState<Record<string, number>>({});
+  const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [iframeLoading, setIframeLoading] = useState(false);
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => {
     try {
       const saved = window.localStorage.getItem(BOOKMARKS_KEY);
       if (saved) return JSON.parse(saved) as BrowserBookmark[];
+      const legacy = window.localStorage.getItem(LEGACY_BOOKMARKS_KEY);
+      if (legacy) {
+        const parsed = (JSON.parse(legacy) as BrowserBookmark[]).filter(
+          (b) => b.id !== 'bm-wiki' && b.id !== 'bm-osm'
+        );
+        const existingUrls = new Set(parsed.map((b) => b.url));
+        const merged = [...DEFAULT_BOOKMARKS.filter((b) => !existingUrls.has(b.url))];
+        return [...parsed, ...merged];
+      }
     } catch {
       // Ignore storage error
     }
@@ -180,17 +192,49 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   });
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const pendingHistoryTargetRef = useRef<Record<string, string>>({});
+  const lastHandledRequestRef = useRef<number>(0);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
   const isInternal = activeTab.url.startsWith('council://');
   const isBookmarked = bookmarks.some((b) => b.url === activeTab.url);
+  const iframeLoading = Boolean(loadingByTab[activeTab.id]);
 
   useEffect(() => {
     setAddressDraft(activeTab.url);
     setAddressError('');
   }, [activeTab.id, activeTab.url]);
 
-  useEffect(() => setIframeLoading(false), [activeTab.id]);
+  useEffect(() => {
+    if (!openUrlRequest || openUrlRequest.nonce === lastHandledRequestRef.current) return;
+    lastHandledRequestRef.current = openUrlRequest.nonce;
+    const result = normalizeUrl(openUrlRequest.url);
+    if (!result.ok) {
+      setAddressError(result.error);
+      return;
+    }
+    const targetUrl = result.url;
+    const existing = tabs.find((t) => t.url === targetUrl);
+    if (existing) {
+      setActiveTabId(existing.id);
+      return;
+    }
+    const id = `tab-${Date.now()}`;
+    setTabs((prev) => [
+      ...prev,
+      {
+        id,
+        title: deriveTitleFromUrl(targetUrl, agents),
+        url: targetUrl,
+        history: [targetUrl],
+        historyIndex: 0,
+      },
+    ]);
+    setActiveTabId(id);
+    if (!targetUrl.startsWith('council://')) {
+      setLoadingByTab((prev) => ({ ...prev, [id]: true }));
+    }
+  }, [openUrlRequest, agents, tabs]);
 
   useEffect(() => {
     try {
@@ -209,6 +253,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     setAddressError('');
     const nextUrl = result.url;
     const nextTitle = deriveTitleFromUrl(nextUrl, agents);
+    delete pendingHistoryTargetRef.current[activeTab.id];
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== activeTab.id) return tab;
@@ -226,20 +271,17 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         };
       })
     );
-    if (!nextUrl.startsWith('council://')) {
-      setIframeLoading(true);
-    } else {
-      setIframeLoading(false);
-    }
+    setLoadingByTab((prev) => ({ ...prev, [activeTab.id]: !nextUrl.startsWith('council://') }));
   };
 
   const handleGoBack = () => {
     if (activeTab.historyIndex <= 0) return;
+    const nextIdx = activeTab.historyIndex - 1;
+    const nextUrl = activeTab.history[nextIdx];
+    pendingHistoryTargetRef.current[activeTab.id] = nextUrl;
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== activeTab.id) return tab;
-        const nextIdx = tab.historyIndex - 1;
-        const nextUrl = tab.history[nextIdx];
         return {
           ...tab,
           url: nextUrl,
@@ -248,15 +290,17 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         };
       })
     );
+    setLoadingByTab((prev) => ({ ...prev, [activeTab.id]: !nextUrl.startsWith('council://') }));
   };
 
   const handleGoForward = () => {
     if (activeTab.historyIndex >= activeTab.history.length - 1) return;
+    const nextIdx = activeTab.historyIndex + 1;
+    const nextUrl = activeTab.history[nextIdx];
+    pendingHistoryTargetRef.current[activeTab.id] = nextUrl;
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== activeTab.id) return tab;
-        const nextIdx = tab.historyIndex + 1;
-        const nextUrl = tab.history[nextIdx];
         return {
           ...tab,
           url: nextUrl,
@@ -265,15 +309,16 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         };
       })
     );
+    setLoadingByTab((prev) => ({ ...prev, [activeTab.id]: !nextUrl.startsWith('council://') }));
   };
 
   const handleReload = () => {
-    setReloadNonce((n) => n + 1);
-    if (!isInternal) setIframeLoading(true);
+    setReloadByTab((prev) => ({ ...prev, [activeTab.id]: (prev[activeTab.id] ?? 0) + 1 }));
+    if (!isInternal) setLoadingByTab((prev) => ({ ...prev, [activeTab.id]: true }));
   };
 
   const handleNewTab = (initialUrl = 'council://home') => {
-    const id = `tab-${Date.now()}`;
+    const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newTab: BrowserTab = {
       id,
       title: deriveTitleFromUrl(initialUrl, agents),
@@ -283,10 +328,18 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(id);
-    if (!initialUrl.startsWith('council://')) setIframeLoading(true);
+    if (!initialUrl.startsWith('council://')) {
+      setLoadingByTab((prev) => ({ ...prev, [id]: true }));
+    }
   };
 
   const handleCloseTab = (tabId: string) => {
+    delete pendingHistoryTargetRef.current[tabId];
+    setLoadingByTab((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
     if (tabs.length === 1) {
       navigateActiveTab('council://home');
       return;
@@ -680,6 +733,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                       </div>
                     </button>
                   ))}
+                  {agents.length === 0 && (
+                    <div className="text-xs text-[var(--text-muted)] col-span-full">
+                      {t('创建或打开工作区后，可在此直接预览各 AI 沙盒分支端点。', 'Create or open a workspace to inspect AI sandbox preview endpoints here.')}
+                    </div>
+                  )}
                 </div>
               </section>
             </div>
@@ -734,37 +792,60 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
               </div>
             </div>
           </div>
-        ) : (
-          <div className="flex-1 min-h-0 flex flex-col">
-            <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-              <span>独立网页视图 · 网页无法读取 Council 工作区</span>
-            </div>
-            <div className={`flex-1 min-h-0 bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
-              <NativeBrowserPage
-                key={activeTab.id}
-                url={activeTab.url}
-                reload={reloadNonce}
-                covered={covered}
-                onPage={({ kind, url, title }) => {
-                  if (kind === 'started') setIframeLoading(true);
-                  if (kind === 'popup' && url) handleNewTab(url);
-                  if (kind === 'title' && title) {
-                    setTabs((prev) => prev.map((tab) => tab.id === activeTab.id ? { ...tab, title } : tab));
-                  }
-                  if (kind === 'finished') {
-                    setIframeLoading(false);
-                    if (!url) return;
-                    setTabs((prev) => prev.map((tab) => {
-                      if (tab.id !== activeTab.id || tab.url === url) return tab;
-                      const history = [...tab.history.slice(0, tab.historyIndex + 1), url];
-                      return { ...tab, url, history, historyIndex: history.length - 1 };
-                    }));
-                  }
-                }}
-              />
-            </div>
-          </div>
-        )}
+        ) : null}
+
+        {/* Keep external NativeBrowserPage tabs alive across tab & view switches */}
+        {tabs
+          .filter((tab) => !tab.url.startsWith('council://'))
+          .map((tab) => {
+            const isTabActive = tab.id === activeTab.id;
+            return (
+              <div
+                key={tab.id}
+                className={isTabActive ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
+              >
+                <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span>独立网页视图 · 网页无法读取 Council 工作区</span>
+                </div>
+                <div className={`flex-1 min-h-0 bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
+                  <NativeBrowserPage
+                    url={tab.url}
+                    reload={reloadByTab[tab.id] ?? 0}
+                    active={isTabActive}
+                    covered={covered || !isTabActive}
+                    onPage={({ kind, url, title }) => {
+                      if (kind === 'started') {
+                        setLoadingByTab((prev) => ({ ...prev, [tab.id]: true }));
+                      }
+                      if (kind === 'popup' && url) handleNewTab(url);
+                      if (kind === 'title' && title) {
+                        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, title } : t)));
+                      }
+                      if (kind === 'finished') {
+                        setLoadingByTab((prev) => ({ ...prev, [tab.id]: false }));
+                        if (!url) return;
+                        const isHistoryNav = Boolean(pendingHistoryTargetRef.current[tab.id]);
+                        delete pendingHistoryTargetRef.current[tab.id];
+                        setTabs((prev) =>
+                          prev.map((t) => {
+                            if (t.id !== tab.id) return t;
+                            if (isHistoryNav) {
+                              const nextHistory = [...t.history];
+                              nextHistory[t.historyIndex] = url;
+                              return { ...t, url, history: nextHistory };
+                            }
+                            if (t.url === url) return t;
+                            const history = [...t.history.slice(0, t.historyIndex + 1), url];
+                            return { ...t, url, history, historyIndex: history.length - 1 };
+                          })
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
       </div>
     </div>
   );

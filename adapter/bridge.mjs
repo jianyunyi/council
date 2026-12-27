@@ -184,8 +184,48 @@ async function readReply(response, dialect, send) {
   return { text, calls, content, usage: total || input + output };
 }
 
+function redactSecret(text, secret) {
+  if (!text || !secret) return text;
+  return text.split(secret).join('[REDACTED]');
+}
+
+async function extractHttpErrorDetail(response, secret) {
+  try {
+    const raw = (await response.text()).slice(0, 4096).trim();
+    if (!raw) return '';
+    let detail = raw;
+    try {
+      const parsed = JSON.parse(raw);
+      detail =
+        (typeof parsed?.error === 'string'
+          ? parsed.error
+          : parsed?.error?.message) ||
+        parsed?.message ||
+        parsed?.detail ||
+        raw;
+    } catch {
+      // keep raw snippet when not JSON
+    }
+    const clean = redactSecret(String(detail).replace(/\s+/g, ' ').trim(), secret);
+    return clean.slice(0, 200);
+  } catch {
+    return '';
+  }
+}
+
+function isTransientFailure(err, statusCode) {
+  if ([408, 429, 500, 502, 503, 504].includes(statusCode)) return true;
+  if (!err) return false;
+  const msg = String(err.message || '');
+  return (
+    msg.includes('超时') ||
+    msg.includes('连接失败') ||
+    msg.includes('中途断开')
+  );
+}
+
 export async function respond(q, send = emit, executeTool) {
-  const { Base, Key, Stage, Text, Provider, TimeoutSec } = q;
+  const { Base, Key, Stage, Text, Provider, TimeoutSec, AutoRetries } = q;
   if (!Base) {
     const answers = {
       提案: `围绕「${Text}」，先确定最小可验证行为，提供独立检查脚本和使用说明。`,
@@ -219,65 +259,110 @@ export async function respond(q, send = emit, executeTool) {
     if (Key) headers['x-api-key'] = Key;
   } else if (Key) headers.Authorization = 'Bearer ' + Key;
   const seconds = Number.isInteger(TimeoutSec) && TimeoutSec > 0 ? Math.min(TimeoutSec, 300) : 90;
-  const signal = AbortSignal.timeout(seconds * 1000);
-  try {
-    const body = models ? null : chatBody(q, dialect);
-    let usage = 0;
-    let finalText = "";
-    const rounds = q.Tools ? Math.max(1, Math.min(5, q.RoundLimit ?? 1)) : 1;
-    for (let round = 0; round < rounds; round++) {
-    if (round) {
-      const remaining = q.Limit - usage;
-      if (remaining <= 0) throw Error("已达到议事 token 预算上限");
-      if (dialect === "ollama") body.options.num_predict = remaining;
-      else body.max_tokens = remaining;
-      send({ AdditionalCall: true });
+  const maxAutoRetries =
+    Number.isInteger(AutoRetries) && AutoRetries > 0 ? Math.min(AutoRetries, 5) : 0;
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= 1 + maxAutoRetries; attempt++) {
+    const signal = AbortSignal.timeout(seconds * 1000);
+    let lastStatus = 0;
+    let hadVisibleOutput = false;
+    const forward = (event) => {
+      if (event?.Delta) hadVisibleOutput = true;
+      send(event);
+    };
+
+    if (attempt > 1) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(2000, 500 * (attempt - 1))));
+      send({
+        RetryAttempt: attempt - 1,
+        MaxRetries: maxAutoRetries,
+        Reason: lastError?.message || '上游临时异常',
+      });
     }
-    const response = await fetch(url, {
-      headers,
-      method: models ? 'GET' : 'POST',
-      redirect: 'error',
-      signal,
-      body: models ? undefined : JSON.stringify(body),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw Error('模型网关 HTTP ' + response.status);
+
+    try {
+      const body = models ? null : chatBody(q, dialect);
+      let usage = 0;
+      let finalText = "";
+      const rounds = q.Tools ? Math.max(1, Math.min(5, q.RoundLimit ?? 1)) : 1;
+      for (let round = 0; round < rounds; round++) {
+        if (round) {
+          const remaining = q.Limit - usage;
+          if (remaining <= 0) throw Error("已达到议事 token 预算上限");
+          if (dialect === "ollama") body.options.num_predict = remaining;
+          else body.max_tokens = remaining;
+          forward({ AdditionalCall: true });
+        }
+        const response = await fetch(url, {
+          headers,
+          method: models ? 'GET' : 'POST',
+          redirect: 'error',
+          signal,
+          body: models ? undefined : JSON.stringify(body),
+        });
+        if (!response.ok) {
+          lastStatus = response.status;
+          const detail = await extractHttpErrorDetail(response, Key);
+          throw Error(`模型网关 HTTP ${response.status}${detail ? '：' + detail : ''}`);
+        }
+        if (models) return send({ Done: true, Text: JSON.stringify(modelIds(await response.json())) });
+        const reply = await readReply(response, dialect, forward);
+        usage += reply.usage;
+        finalText += reply.text;
+        if (q.Tools) forward({ ToolRound: true, Usage: reply.usage });
+        if (!reply.calls.length) return send({ Done: true, Text: finalText, Usage: usage });
+        if (!q.Tools || !executeTool) throw Error("模型请求了当前不可用的工具");
+        if (round + 1 >= rounds) throw Error("已达到模型工具调用请求上限");
+        if (usage >= q.Limit) throw Error("已达到议事 token 预算上限");
+        if (reply.calls.length > 4) throw Error("单轮工具调用数量超出限制");
+        if (dialect === "anthropic") {
+          body.messages.push({ role: "assistant", content: [ ...reply.content, ...reply.calls.map(call => ({ type: "tool_use", id: call.id, name: call.name, input: JSON.parse(call.arguments) })) ] });
+        } else {
+          body.messages.push({ role: "assistant", content: reply.text || null, tool_calls: reply.calls.map(call => dialect === "ollama"
+            ? { function: { name: call.name, arguments: JSON.parse(call.arguments) } }
+            : { id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }) });
+        }
+        const results = [];
+        for (const call of reply.calls) {
+          if (!sandboxTools.some(tool => tool.name === call.name)) throw Error("模型请求了未授权的工具");
+          const args = JSON.parse(call.arguments);
+          const result = await executeTool(call.name, args);
+          const value = JSON.stringify(result);
+          if (dialect === "anthropic") results.push({ type: "tool_result", tool_use_id: call.id, content: value, is_error: Boolean(result.error) });
+          else body.messages.push({ role: "tool", tool_call_id: call.id, tool_name: call.name, content: value });
+        }
+        if (dialect === "anthropic") body.messages.push({ role: "user", content: results });
+      }
+    } catch (error) {
+      let normalized = error;
+      if (signal.aborted) {
+        normalized = Error(`模型网关请求超时（超过 ${seconds}s 未响应）`);
+      } else if (error instanceof SyntaxError) {
+        normalized = Error('网关响应格式无效');
+      } else if (error instanceof TypeError) {
+        const code = error.cause?.code || error.cause?.errno || '';
+        normalized = Error(
+          code
+            ? `模型网关连接失败（${code}）`
+            : '模型网关连接失败（请检查地址、代理或服务状态）'
+        );
+      }
+      lastError = normalized;
+      if (
+        attempt <= maxAutoRetries &&
+        !hadVisibleOutput &&
+        isTransientFailure(normalized, lastStatus)
+      ) {
+        continue;
+      }
+      if (maxAutoRetries > 0 && attempt > 1) {
+        throw Error(`已自动重试 ${attempt - 1} 次仍失败：${redactSecret(normalized.message, Key)}`);
+      }
+      throw normalized;
     }
-    if (models) return send({ Done: true, Text: JSON.stringify(modelIds(await response.json())) });
-    const reply = await readReply(response, dialect, send);
-    usage += reply.usage;
-    finalText += reply.text;
-    if (q.Tools) send({ ToolRound: true, Usage: reply.usage });
-    if (!reply.calls.length) return send({ Done: true, Text: finalText, Usage: usage });
-    if (!q.Tools || !executeTool) throw Error("模型请求了当前不可用的工具");
-    if (round + 1 >= rounds) throw Error("已达到模型工具调用请求上限");
-    if (usage >= q.Limit) throw Error("已达到议事 token 预算上限");
-    if (reply.calls.length > 4) throw Error("单轮工具调用数量超出限制");
-    if (dialect === "anthropic") {
-      body.messages.push({ role: "assistant", content: [ ...reply.content, ...reply.calls.map(call => ({ type: "tool_use", id: call.id, name: call.name, input: JSON.parse(call.arguments) })) ] });
-    } else {
-      body.messages.push({ role: "assistant", content: reply.text || null, tool_calls: reply.calls.map(call => dialect === "ollama"
-        ? { function: { name: call.name, arguments: JSON.parse(call.arguments) } }
-        : { id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }) });
-    }
-    const results = [];
-    for (const call of reply.calls) {
-      if (!sandboxTools.some(tool => tool.name === call.name)) throw Error("模型请求了未授权的工具");
-      const args = JSON.parse(call.arguments);
-      const result = await executeTool(call.name, args);
-      const value = JSON.stringify(result);
-      if (dialect === "anthropic") results.push({ type: "tool_result", tool_use_id: call.id, content: value, is_error: Boolean(result.error) });
-      else body.messages.push({ role: "tool", tool_call_id: call.id, tool_name: call.name, content: value });
-    }
-    if (dialect === "anthropic") body.messages.push({ role: "user", content: results });
-    }
-  } catch (error) {
-    if (signal.aborted) throw Error('模型网关请求超时');
-    if (error instanceof SyntaxError) throw Error('网关响应格式无效');
-    if (error instanceof TypeError) throw Error('模型网关连接失败');
-    throw error;
   }
+  throw lastError || Error('模型请求失败');
 }
 
 if (process.argv[1]?.endsWith('bridge.mjs')) {
