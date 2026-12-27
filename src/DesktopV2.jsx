@@ -120,6 +120,11 @@ export default function Desktop() {
   }, [theme]);
   const flip = () => toggle(theme === "dark" ? "light" : "dark");
   const [snapshot, setSnapshot] = useState(null);
+  const [documentIndex, setDocumentIndex] = useState({});
+  const acceptState = (response) => {
+    setSnapshot(response.State);
+    setDocumentIndex({ database: response.Database, files: response.Documents ?? [] });
+  };
   const [view, setView] = useState("deliberation");
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
@@ -164,6 +169,7 @@ export default function Desktop() {
   }, []);
   const { sizes, resizePane, resizing, stopResizing } = usePaneSizes();
   const [queue, setQueue] = useState([]);
+  const [sendingPrompt, setSendingPrompt] = useState(null);
   const pending = useRef(false);
   useEffect(() => {
     document.documentElement.lang = resolveUiLocale(settings.replyLanguage);
@@ -278,12 +284,12 @@ export default function Desktop() {
         stopListening = await listen("engine-delta", (event) => {
           if (alive)
             setStream((current) => current + (event.payload?.text ?? ""));
-        });
+        }, { target: { kind: "Webview", label: "main" } });
         const response = await invoke("engine_request", {
           request: { Op: "state" },
         });
         if (!alive) return;
-        setSnapshot(response.State);
+        acceptState(response);
         if (response.Error) setError(response.Error);
       } catch (cause) {
         if (alive)
@@ -328,13 +334,14 @@ export default function Desktop() {
       const response = await invoke("engine_request", {
         request: { Op, ...fields, ...(["step", "again", "mention", "execute", "models", "provider-models"].includes(Op) ? {TimeoutSec: settings.requestTimeoutSec} : {}) },
       });
-      if (response.State) setSnapshot(response.State);
+      if (response.State) acceptState(response);
       if (response.Error) setError(response.Error);
       return response;
     } catch (cause) {
       setError(cause?.message || String(cause));
       return null;
     } finally {
+      setSendingPrompt(null);
       pending.current = false;
       setBusy(false);
       setBusyLabel("");
@@ -435,7 +442,7 @@ export default function Desktop() {
     );
   const w = workspace,
     localEvents = events.filter((e) => e.Issue === activeSession?.ID);
-  const sidebarSessions = (workspace?.Sessions ?? [])
+  const workspaceSessions = (space) => (space?.Sessions ?? [])
     .filter((session) => !session.Direct)
     .sort((a, b) =>
       (b.UpdatedAt || b.CreatedAt || "").localeCompare(
@@ -501,6 +508,7 @@ export default function Desktop() {
     primaryChannelId: space.Path,
     accentHex: space.AccentHex || "#00C29F",
     createdAt: space.CreatedAt || "",
+    sessions: workspaceSessions(space),
   }));
   const reviewItems = tasks.map((t, i) => {
     const diffs = parseDiff(t.Diff),
@@ -607,6 +615,12 @@ export default function Desktop() {
   const enabled = agents.filter((a) => a.enabledInWorkspace),
     actor = enabled.find((a) => a.id === agentId) || enabled[0],
     task = actor?.task;
+  const participants = activeSession?.Seats?.length
+    ? enabled.filter((a) => activeSession.Seats.includes(Number(a.id))) : enabled;
+  const plans = activeSession?.Direct ? [] : messages.flatMap((m, index) => {
+    if (!m.Model || m.Failed || m.Delegated || messages[index - 1]?.Stage === "委派" || !["提案", "方案合并"].includes(m.Stage)) return [];
+    return [{ id: m.At, author: m.Who, stage: m.Stage, text: m.Text, demo: m.Mode === "demo", approved: m.Stage === "方案合并" && activeSession.Approved && m.Text === activeSession.Decision }];
+  });
   const shared = tasks.flatMap((t) =>
     (t.Files || []).map((path) => ({
       id: t.ID + path,
@@ -639,6 +653,21 @@ export default function Desktop() {
       liveMeta: m.Mode && m.Model ? { mode: m.Mode, modelUsed: m.Model } : undefined,
       reaction: messageReactions[m.At],
     }));
+  const outgoing = sendingPrompt?.workspace === w?.Path && sendingPrompt?.session === activeSession?.ID
+    ? sendingPrompt : null;
+  if (outgoing)
+    displayMessages.push({
+      id: "sending-prompt",
+      channelId: outgoing.session,
+      senderType: "human",
+      senderName: "我",
+      senderHandle: "@Lead",
+      timestamp: minutes(outgoing.at),
+      phase: activePhase,
+      content: outgoing.value,
+      replyTo: outgoing.reply,
+      pending: true,
+    });
   const streaming = busy && ["step", "mention", "again"].includes(busyLabel);
   const speaker = agents.find((a) => a.name === speaking);
   if (streaming && stream)
@@ -655,38 +684,34 @@ export default function Desktop() {
       liveStreaming: true,
     });
   const send = (value) => {
-    if (busy && !streaming) {
+    if (pending.current && !streaming) {
       queueMicrotask(() => setText(value));
       setError("请等待当前操作完成后再发送");
       return;
     }
-    const item = { value, model, reply, queued: busy, session: activeSession?.ID, workspace: w.Path };
+    const item = { value, model, reply, queued: pending.current, session: activeSession?.ID, workspace: w.Path };
     quote(null);
-    if (busy) setQueue((items) => [...items, item]);
+    if (item.queued) setQueue((items) => [...items, item]);
     else void submitPrompt(item);
   };
-  async function submitPrompt({ value, model, reply, queued }) {
-    if (queued && (activeSession.Approved || activeSession.Step >= 4)) {
-      setText((draft) => [draft, value].filter(Boolean).join("\n"));
-      setError("议事已经结束，排队内容已放回输入框");
-      return;
-    }
+  async function submitPrompt({ value, model, reply }) {
+    const fresh = !activeSession?.Topic;
+    const candidates = fresh ? enabled : participants;
     const first = value.match(/(?:^|\s)@([^\s，,：:]+)/)?.[1];
     const skill = value.match(/^\/([^\s]+)/)?.[1];
     const target = activeSession?.Direct
-      ? enabled.find((a) => a.id === String(directRole))
+      ? candidates.find((a) => a.id === String(directRole))
       : first
-      ? enabled.find((a) => a.name.toLowerCase() === first.toLowerCase())
-      : enabled.find((a) => a.name === skill && roles[a.id].Skill) || enabled.find((a) => a.id === model);
+      ? candidates.find((a) => a.name.toLowerCase() === first.toLowerCase())
+      : candidates.find((a) => a.name === skill && roles[a.id].Skill) || candidates.find((a) => a.id === model);
     if ((first || activeSession?.Direct) && !target) {
-      setError("该角色未启用或不存在");
+      setError("该角色未加入当前会话，或没有读取权限");
       quote(reply);
       queueMicrotask(() => setText(value));
       return;
     }
-    const fresh =
-      !activeSession?.Topic || activeSession.Approved || activeSession.Step >= 4;
     if (target) speak(target.name);
+    setSendingPrompt({ value, reply, session: activeSession?.ID, workspace: w.Path, at: new Date() });
     const fields = { Text: value, ReplyTo: reply?.id };
     const res = fresh
       ? await call("start", { Text: value, Seats: target ? [Number(target.id)] : undefined })
@@ -751,13 +776,10 @@ export default function Desktop() {
   const applyRecommendation = () => {
     setError("当前引擎没有自动应用评审建议的协议。请审查差异并通过已授权的任务流程操作。");
   };
-  const pushTask = () => {
-    if (task) {
-      void act(task);
-      return Number(task.PR) || 0;
-    }
-    startTask(actor.id);
-    return 0;
+  const runSandboxTest = async () => {
+    if (!task || !activeSession?.Approved || activeSession.Direct || task.Status !== "written" || !roles[Number(actor?.id)]?.Run) return "当前任务无法运行测试";
+    const result = await call("test", { ID: task.ID }, "运行隔离测试");
+    return result?.Error || (result ? "" : "运行请求未完成");
   };
   const act = async (t) => {
     if (!t) return startTask(actor.id);
@@ -787,10 +809,10 @@ export default function Desktop() {
     if (!response || response.Error) return;
     nav("deliberation");
   };
-  const switchSession = async (ID) => {
+  const switchSession = async (ID, Path = w?.Path) => {
     if (!ID || busy) return;
-    if (ID === activeSession?.ID) return nav("deliberation");
-    const response = await call("session-switch", { ID }, "切换议事会话");
+    if (Path === w?.Path && ID === activeSession?.ID) return nav("deliberation");
+    const response = await call("session-switch", { ID, Path }, "切换议事会话");
     if (!response || response.Error) return;
     nav("deliberation");
   };
@@ -889,7 +911,7 @@ export default function Desktop() {
               density={settings.density}
               isResizing={resizing === "left"}
               onImportWorkspace={() => openWorkspace(true)}
-              sessions={sidebarSessions}
+              sessions={userWorkspaces[snapshot.Current]?.sessions}
               activeSessionId={activeSession?.ID ?? ""}
               onSelectSession={switchSession}
               onCreateSession={() => setModal("summon")}
@@ -1002,6 +1024,15 @@ export default function Desktop() {
                   activeWorkspace={userWorkspaces[snapshot.Current] ?? null}
                   onOpenCreateUserWorkspace={() => openWorkspace(false)}
                   messages={displayMessages}
+                  plans={plans}
+                  documents={documentIndex.files}
+                  onReadDocument={async (ID, Path) => {
+                    const result = await call("document", { ID, Path }, "读取文档");
+                    if (!result || result.Error) throw Error(result?.Error || "请在当前操作完成后重试");
+                    return result.Preview;
+                  }}
+                  database={documentIndex.database}
+                  sessionId={activeSession?.ID}
                   account={account}
                   density={settings.density}
                   sendOnEnter={settings.sendOnEnter}
@@ -1009,8 +1040,8 @@ export default function Desktop() {
                   readReceipts={settings.readReceipts}
                   streamImplicitSteps={settings.streamImplicitSteps}
                   fontSize={settings.fontSize}
-                  agents={agents}
-                  skills={enabled
+                  agents={activeSession?.Seats?.length ? agents.filter((a) => activeSession.Seats.includes(Number(a.id))) : agents}
+                  skills={participants
                     .filter((a) => roles[a.id].Skill)
                     .map((a) => ({
                       command: "/" + a.name,
@@ -1030,19 +1061,15 @@ export default function Desktop() {
                   streamingStepIndex={0}
                   queuedPrompts={queue.filter((q) => q.session === activeSession?.ID && q.workspace === w.Path).map((q) => q.value)}
                   onDelegateAgent={!activeSession?.Direct && currentStage < 4 && !activeSession?.Approved ? ({ fromHandle, targetAgentId, task }) => {
-                    const target = enabled.find((a) => a.id === targetAgentId);
-                    if (!target || busy) return;
+                    const target = participants.find((a) => a.id === targetAgentId);
+                    if (!target || pending.current) return;
+                    const value = `@${target.name} 请协助 ${fromHandle} · ${task}`;
                     speak(target.name);
-                    void call("mention", { Role: Number(target.id), Text: `@${target.name} 请协助 ${fromHandle} · ${task}` });
+                    setSendingPrompt({ value, session: activeSession?.ID, workspace: w.Path, at: new Date() });
+                    void call("mention", { Role: Number(target.id), Text: value });
                   } : undefined}
                   replyingTo={reply}
-                  onSetReplyingTo={(ref) => {
-                    if (ref && (currentStage >= 4 || activeSession?.Approved)) {
-                      setError("当前议事已结束，新议题不能引用其他会话的消息。");
-                      return;
-                    }
-                    quote(ref);
-                  }}
+                  onSetReplyingTo={quote}
                   onToggleReaction={toggleReaction}
                   onSendMessage={send}
                   onApprovalDecision={handleApprovalDecision}
@@ -1059,18 +1086,21 @@ export default function Desktop() {
                     resizePane={resizePane}
                     stopResizing={stopResizing}
                     busy={busy}
-                    actionLabel={!task ? "创建隔离任务" : ["review", "committed", "merged"].includes(task.Status) ? "查看评审" : actions[task.Status]?.[1]}
+                    actionLabel={task ? ["review", "committed", "merged"].includes(task.Status) ? "查看评审" : actions[task.Status]?.[1] : undefined}
+                    onTaskAction={task ? () => act(task) : undefined}
+                    testCommand={task?.Test}
+                    runDisabledReason={!task ? "请先创建隔离任务" : !roles[Number(actor.id)]?.Run ? "角色没有运行权限" : !activeSession?.Approved || activeSession.Direct ? "请先完成议事裁决" : task.Status !== "written" ? "任务尚未写入，或已进入后续环节" : !task.Test?.trim() ? "任务没有提供可运行的测试" : undefined}
+                    onRunTests={runSandboxTest}
                     terminalHistoryLimit={settings.terminalHistoryLimit}
                     agents={agents}
                     activeAgentId={actor.id}
                     onSelectAgent={selectAgent}
-                    onPushToPr={pushTask}
                     onChangePermission={setPermission}
                     onInspectAgent={inspect}
                     onSwitchWorkspace={(_, b) =>
                       setSelectedTask(tasks.find((t) => t.Branch === b)?.ID)
                     }
-                    onOpenCreateWorkspace={(id) => startTask(id)}
+                    onOpenCreateWorkspace={activeSession?.Approved && !activeSession.Direct ? (id) => startTask(id) : undefined}
                     onOpenSettings={openSettings}
                   />
                 ) : (
@@ -1129,6 +1159,7 @@ export default function Desktop() {
               {view === "browser" && (
                 <BrowserView
                   agents={agents}
+                  covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
                   onSendToChat={(url, title) => {
                     setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
                     nav("deliberation");
@@ -1574,7 +1605,6 @@ export default function Desktop() {
         account={account}
         onOpenAuth={openAuth}
         onSignOut={signOut}
-        onReplayIntro={() => setShowIntro(true)}
       /></Suspense>}
     </div>
     </I18nProvider>

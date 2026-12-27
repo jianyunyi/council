@@ -26,6 +26,7 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
+      "../LICENSE": "LICENSE",
       "bin/council-engine.exe": "council-engine.exe",
       "bin/node.exe": "node.exe",
       "../adapter/bridge.mjs": "adapter/bridge.mjs"

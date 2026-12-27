@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 var defaultRoles = []Role{{"DeepSeek", "deepseek-chat", "提出可落地方案", "", "讨论", true, false, false, false, false}, {"GPT", "gpt-4.1", "质疑假设并寻找失败路径", "", "讨论", true, false, false, false, false}, {"Claude", "claude-sonnet-4", "独立审查安全和测试", "", "讨论", true, false, false, false, false}, {"Kimi", "kimi-k2", "合并意见并解释权衡", "", "讨论", true, false, false, false, false}}
@@ -80,6 +81,20 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 		"Model": route.role.Model, "Role": route.role.Name, "Skill": route.role.Skill,
 		"Stage": stage, "Text": topic, "Context": context, "Limit": limit,
 	}
+	var toolState sync.Mutex
+	metered := false
+	var toolSession *Session
+	if w := a.w(); route.base != "" && stage != "models" && stage != "执行" && route.role.Read && w != nil {
+		if toolSession = w.ActiveSession(); toolSession != nil {
+			bridge, closeBridge, err := a.sandboxBridge(route.role, route.key, &toolState)
+			if err != nil {
+				return "", err
+			}
+			defer closeBridge()
+			req["Tools"], req["ToolBridge"] = true, bridge
+			req["RoundLimit"] = min(5, w.MaxCalls-toolSession.Calls+1)
+		}
+	}
 	data, e := json.Marshal(req)
 	if e != nil {
 		return "", e
@@ -128,6 +143,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 		}
 	}
 	cmd := exec.CommandContext(contextpkg(), node, bridge)
+	configureBackgroundProcess(cmd)
 	cmd.Dir = runDir
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stderr = &bytes.Buffer{}
@@ -149,11 +165,13 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	var err error
 	for scan.Scan() {
 		var v struct {
-			Delta string
-			Done  bool
-			Text  string
-			Usage int
-			Error string
+			Delta          string
+			Done           bool
+			Text           string
+			Usage          int
+			Error          string
+			ToolRound      bool
+			AdditionalCall bool
 		}
 		if err = json.Unmarshal(scan.Bytes(), &v); err != nil {
 			_ = cmd.Process.Kill()
@@ -164,6 +182,17 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			return "", errors.New("模型响应包含凭据，已阻止显示")
+		}
+		if toolSession != nil && (v.ToolRound || v.AdditionalCall) {
+			toolState.Lock()
+			if v.ToolRound {
+				toolSession.Tokens += max(0, v.Usage)
+				metered = true
+			}
+			if v.AdditionalCall {
+				toolSession.Calls++
+			}
+			toolState.Unlock()
 		}
 		if v.Delta != "" && stage != "models" {
 			a.send(v.Delta)
@@ -192,7 +221,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	if !result.Done {
 		return "", errors.New("模型未返回完整结果")
 	}
-	if w := a.w(); w != nil && stage != "models" {
+	if w := a.w(); w != nil && stage != "models" && !metered {
 		if session := w.ActiveSession(); session != nil {
 			session.Tokens += result.Usage
 		}
@@ -269,7 +298,7 @@ func (a *App) meeting(q Request) error {
 		return nil
 	}
 	stages := [...]string{"提案", "质询", "独立评审", "方案合并"}
-	if session.Approved || (session.Step >= len(stages) && q.Op != "again") {
+	if q.Op == "step" && (session.Approved || session.Step >= len(stages)) {
 		return errors.New("议事环节已结束")
 	}
 	if session.Calls >= w.MaxCalls || session.Round > w.MaxRounds || session.Tokens >= w.MaxTokens {
@@ -290,7 +319,10 @@ func (a *App) meeting(q Request) error {
 		if q.Text == "" {
 			return errors.New("请选择角色并输入要委派的内容")
 		}
-		delegated, request, stage = true, q.Text, stages[session.Step]
+		delegated, request, stage = true, q.Text, "对话"
+		if !session.Approved && session.Step < len(stages) {
+			stage = stages[session.Step]
+		}
 		if session.Direct {
 			stage = "私聊"
 		}
@@ -327,6 +359,18 @@ func (a *App) meeting(q Request) error {
 	if index < 0 || index >= len(w.Roles) || !w.Roles[index].Read {
 		return errors.New("参会角色的读取权限已撤销")
 	}
+	if len(session.Seats) > 0 && q.Op != "step" {
+		seated := false
+		for _, seat := range session.Seats {
+			if seat == index {
+				seated = true
+				break
+			}
+		}
+		if !seated {
+			return errors.New("该角色未加入当前会话")
+		}
+	}
 	if q.Op == "mention" {
 		userStage := "委派"
 		if session.Direct {
@@ -342,7 +386,7 @@ func (a *App) meeting(q Request) error {
 	route := a.route(r)
 	session.Calls++
 	answer, err := a.ask(route, stage, request, contextOf(w), min(10000, w.MaxTokens-session.Tokens), q.TimeoutSec)
-	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live"}
+	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated}
 	if route.base == "" {
 		message.Mode = "demo"
 	}

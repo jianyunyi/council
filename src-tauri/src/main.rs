@@ -1,4 +1,10 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod browser;
+
 use serde_json::Value;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -6,6 +12,7 @@ use std::{
     sync::Mutex,
 };
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 struct Engine(Mutex<Process>);
 
@@ -46,6 +53,17 @@ fn engine_command(app: &tauri::AppHandle, home: &PathBuf) -> Result<Command, Box
 }
 
 #[tauri::command]
+async fn pick_workspace_folder(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()
+            .map(|folder| folder.into_path().map_err(|err| err.to_string()))
+            .transpose()
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn engine_request(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || request_sync(app, request))
         .await
@@ -66,7 +84,7 @@ fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> 
         }
         let event: Value = serde_json::from_str(&line).map_err(|error| format!("Go JSONL 无效：{error}"))?;
         if let Some(delta) = event.get("Delta") {
-            let _ = app.emit("engine-delta", serde_json::json!({ "text": delta }));
+            let _ = app.emit_to(tauri::EventTarget::webview("main"), "engine-delta", serde_json::json!({ "text": delta }));
             continue;
         }
         return Ok(event);
@@ -74,7 +92,10 @@ fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> 
 }
 
 fn main() {
+    let commands: fn(tauri::ipc::Invoke) -> bool =
+        tauri::generate_handler![engine_request, pick_workspace_folder, browser::browser_view];
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = match std::env::var_os("COUNCIL_TEST_DATA_DIR").map(PathBuf::from) {
                 Some(path) if path.is_absolute() => path,
@@ -84,6 +105,11 @@ fn main() {
             let home = data_dir.join("engine");
             std::fs::create_dir_all(&home)?;
             let mut command = engine_command(app.handle(), &home)?;
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -94,7 +120,13 @@ fn main() {
             app.manage(Engine(Mutex::new(Process { _child: child, input, output })));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_request])
+        .invoke_handler(move |invoke: tauri::ipc::Invoke| {
+            if invoke.message.webview_ref().label() != "main" {
+                invoke.resolver.reject("此网页无权访问 Council 桌面命令");
+                return true;
+            }
+            commands(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("Council 启动失败");
 }

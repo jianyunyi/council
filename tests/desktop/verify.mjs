@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,6 +24,10 @@ mkdirSync(engineRoot);
 const alpha = '议题 A 版本迁移';
 const beta = '议题 B 独立评审';
 const privateText = '私聊内容仅供本席位 @gpt';
+const orderPrompts = ['@DeepSeek 检查议事消息发送顺序', '检查私聊消息发送顺序'];
+const orderGates = new Map(orderPrompts.map((prompt) => [prompt, {
+  arrived: Promise.withResolvers(), stream: Promise.withResolvers(), finish: Promise.withResolvers(),
+}]));
 const report = {
   status: 'failed', evidence, executable, sha256: createHash('sha256').update(binary).digest('hex'),
   engineRoot, workspace, profiles: [], checks: [], pageErrors: [], consoleErrors: [],
@@ -41,6 +45,19 @@ const partial = '第一段已到达';
 const final = '，第二段已合并。';
 const release = Promise.withResolvers();
 const server = createServer(async (req, res) => {
+  if (req.url === '/task/chat/completions') {
+    for await (const _ of req) { /* drain the fixture request */ }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const content = JSON.stringify({ files: [
+      { path: 'design.md', content: '# Worktree design document' },
+      { path: 'check.mjs', content: 'console.log("fixture complete")' },
+    ], test: 'node check.mjs' });
+    return res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 11 } }));
+  }
+  if (req.url.startsWith('/browser/')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
+    return res.end('<title>Council protected ' + (req.url === '/browser/a' ? 'A' : 'B') + '</title><h1>Top level loaded</h1><a href="/browser/b">Next page</a>');
+  }
   if (req.url === '/v1/models') {
     assert.equal(req.headers.authorization, 'Bearer fixture-only-v3');
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -54,6 +71,19 @@ const server = createServer(async (req, res) => {
   req.setEncoding('utf8');
   for await (const part of req) raw += part;
   const body = JSON.parse(raw);
+  const orderPrompt = [...orderGates.keys()].find((prompt) => raw.includes(prompt));
+  if (orderPrompt) {
+    const gate = orderGates.get(orderPrompt);
+    orderGates.delete(orderPrompt);
+    gate.arrived.resolve();
+    await gate.stream.promise;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: '已收到顺序测试' } }] }) + '\n\n');
+    await gate.finish.promise;
+    res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { total_tokens: 9 } }) + '\n\n');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   report.requests.push({ model: body.model, stream: body.stream, includesAlpha: raw.includes(alpha), includesBeta: raw.includes(beta) });
   if (report.requests.length > 2) assert.equal(req.headers.authorization, 'Bearer fixture-only-v3');
   if (report.requests.length > 1) {
@@ -156,6 +186,29 @@ async function sendMessage(page, text) {
   await area(page).locator('p').filter({hasText: text}).first().waitFor();
 }
 
+async function checkSendOrder(page, prompt) {
+  const gate = orderGates.get(prompt);
+  const mine = area(page).locator('p').filter({ hasText: prompt });
+  try {
+    await sendMessage(page, prompt);
+    await area(page).getByText('等待席位回复', { exact: true }).waitFor();
+    assert.equal(await mine.count(), 1);
+    await Promise.race([gate.arrived.promise, delay(6000).then(() => { throw Error('Order fixture received no request'); })]);
+    gate.stream.resolve();
+    const response = area(page).getByText('已收到顺序测试', { exact: true });
+    await response.waitFor();
+    assert.ok(await response.evaluate((reply, text) => {
+      const mine = [...document.querySelectorAll('main p')].find(p => p.textContent.includes(text));
+      return mine && Boolean(mine.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }, prompt));
+  } finally {
+    gate.stream.resolve();
+    gate.finish.resolve();
+  }
+  await area(page).getByText('Live API', { exact: true }).last().waitFor();
+  assert.equal(await mine.count(), 1, 'The pending message should reconcile with the saved message');
+}
+
 async function dragSeparator(page, separator, dx, dy) {
   await separator.scrollIntoViewIfNeeded();
   const box = await separator.boundingBox();
@@ -211,8 +264,21 @@ try {
     await button(page, '继续 · 质询').waitFor();
     await area(page).getByText('Demo', { exact: true }).waitFor();
     await capture(page, '01-offline-proposal');
+    await area(page).getByRole('tab', {name: /方案/}).click();
+    const plans = page.getByRole('region', { name: '方案与文档' });
+    await plans.getByText(/最小可验证行为/).waitFor();
+    assert.ok((await plans.innerText()).includes(database));
+    assert.equal(await editor(page).count(), 0);
+    await capture(page, '01a-documents');
+    await area(page).getByRole('tab', { name: '全部轮次' }).click();
+    await editor(page).waitFor();
+    report.checks.push('Plans show the successful proposal with its SQLite path, all rounds restores the composer');
     await startSession(page, beta);
     await checkSession(page, beta, false);
+    await button(page, '收起对话 · Council V3 回归').click();
+    assert.equal(await entry(page, alpha).count(), 0);
+    await button(page, '展开对话 · Council V3 回归').click();
+    await entry(page, beta).waitFor();
     await capture(page, '02-new-session');
     await entry(page, alpha).click();
     await checkSession(page, alpha, true);
@@ -347,7 +413,7 @@ try {
 
     await primaryTab(page, 'AI 沙盒').click();
     const terminal = terminalSeparator(page);
-    const terminalInput = page.getByPlaceholder(/Type a sandbox command/);
+    const terminalLog = page.locator('#council-sandbox-terminal');
     await terminal.waitFor();
     const terminalStart = await paneValue(terminal);
     const startPosition = (await terminal.boundingBox()).y;
@@ -367,7 +433,9 @@ try {
     await primaryTab(page, 'AI 沙盒').click();
     await terminal.waitFor();
     assert.equal(await paneValue(terminal), reducedHeight);
-    await terminalInput.waitFor();
+    await terminalLog.waitFor();
+    assert.equal(await terminalLog.locator('input').count(), 0);
+    assert.ok(await button(page, '运行测试').isDisabled());
     await capture(page, '03c-terminal-height');
     await terminal.dblclick();
     assert.equal(await paneValue(terminal), terminalStart);
@@ -389,6 +457,29 @@ try {
       if (i === 1) await page.getByRole('heading', { name: '暂无待审查的变更' }).waitFor();
     }
     report.checks.push('Five desktop tabs and empty review view');
+    await primaryTab(page, '内置浏览器').click();
+    const address = page.getByLabel('浏览器地址栏');
+    const origin = 'http://127.0.0.1:' + servicePort;
+    await address.fill(origin + '/browser/a');
+    await address.press('Enter');
+    await page.locator('[data-native-browser]').waitFor();
+    await page.getByText('Council protected A', {exact:true}).waitFor();
+    await capture(page, '04a-browser');
+    await button(page, '手机视图').click();
+    const phone = await page.locator('[data-native-browser]').boundingBox();
+    assert.ok(phone.width >= 350 && phone.width <= 390);
+    await button(page, '桌面视图').click();
+    await address.fill(origin + '/browser/b');
+    await address.press('Enter');
+    await page.getByText('Council protected B', {exact:true}).waitFor();
+    await button(page, '后退').click();
+    await page.getByText('Council protected A', {exact:true}).waitFor();
+    await button(page, '新建标签页').click();
+    await page.locator('[data-native-browser]').waitFor({state:'hidden'});
+    await page.getByText('Council protected A', {exact:true}).click();
+    await page.locator('[data-native-browser]').waitFor();
+    await primaryTab(page, '议事工作台').click();
+    report.checks.push('Native WebView2 loads a frame-denied page, forwards its title and supports viewport changes, back and tab switching');
     await button(page, '管理').click();
     await button(page, '模型网关').click();
     await page.getByLabel('OpenAI 兼容网关地址').fill('http://127.0.0.1:' + servicePort + '/v1');
@@ -451,6 +542,76 @@ try {
     assert.equal(await button(page, '重试席位').count(), 0);
     assert.equal(report.requests.length, 4);
     report.checks.push('Delegation to the second role and single retry after an HTTP error');
+    await area(page).getByRole('tab', {name: '全部轮次', exact: true}).click();
+    await checkSendOrder(page, orderPrompts[0]);
+    await button(page, 'DeepSeek 私聊').click();
+    await button(page, 'Back to council channel').waitFor();
+    await checkSendOrder(page, orderPrompts[1]);
+    report.checks.push('Council and direct chat show the outgoing message during the wait, before streamed text, and exactly once after saving');
+  });
+  await runWindow('workspace-tasks', async (page) => {
+    await button(page, 'Back to council channel').click();
+    await entry(page, alpha).waitFor();
+    const root = resolve(evidence, 'second-workspace');
+    const topic = '第二工作区隔离任务';
+    await area(page).getByRole('button', { name: '新建工作区', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('工作区名称').fill('独立测试工作区');
+    await dialog.getByLabel('工作区目录').fill(root);
+    await button(dialog, '创建并进入工作区').click();
+    await dialog.waitFor({ state: 'hidden' });
+    execFileSync('git', ['-C', root, '-c', 'user.name=Council Test', '-c', 'user.email=fixture@localhost', 'commit', '--allow-empty', '-m', 'Fixture'], { windowsHide: true });
+    await startSession(page, topic);
+    await entry(page, alpha).click();
+    await area(page).getByRole('heading', { name: 'Council V3 回归' }).waitFor();
+    assert.ok(!(await area(page).innerText()).includes(topic));
+    await entry(page, topic).click();
+    await area(page).getByRole('heading', { name: '独立测试工作区' }).waitFor();
+    assert.ok(!(await area(page).innerText()).includes(alpha));
+    report.checks.push('Expanded workspace trees switch directly between shared conversations without crossing histories');
+    const engine = async (request) => {
+      const result = await page.evaluate(request => window.__TAURI_INTERNALS__.invoke('engine_request', { request }), request);
+      assert.equal(result.Error, '');
+      return result.State.Spaces[result.State.Current];
+    };
+    const second = await engine({ Op: 'gateway', Base: '' });
+    await engine({ Op: 'roles', Role: 0, Member: { ...second.Roles[0], Run: true, Write: true } });
+    await page.reload({waitUntil: 'domcontentloaded'});
+    for (const stage of ['提案', '质询', '独立评审', '方案合并']) await button(page, '继续 · ' + stage).click();
+    await button(page, '裁决通过').click();
+    await button(page, '＋ 创建任务').click();
+    await page.getByPlaceholder('说明要在独立工作树中完成的改动').fill('Write test and design document');
+    await button(page, '创建工作树').click();
+    await button(page, '请求 AI 写入').waitFor();
+    await engine({ Op:'gateway', Base:'http://127.0.0.1:' + servicePort + '/task' });
+    await button(page, '请求 AI 写入').click();
+    await button(page, '审查差异').waitFor();
+    const written = (await engine({Op:'state'})).Tasks[0];
+    assert.equal(written.Status, 'written');
+    assert.ok(existsSync(resolve(written.Dir, 'design.md')) && !existsSync(resolve(root, 'design.md')));
+    await primaryTab(page, '议事工作台').click();
+    await area(page).getByRole('tab', {name: /方案/}).click();
+    await button(page, '查看正文').click();
+    await page.getByText('# Worktree design document', { exact:true }).waitFor();
+    assert.ok((await area(page).innerText()).includes(resolve(written.Dir, 'design.md')));
+    await capture(page, '09-document-preview');
+    report.checks.push('Approved decision creates an isolated Git worktree and the plan tab reads the generated document at its exact location');
+    await primaryTab(page, 'AI 沙盒').click();
+    const run = button(page, '运行测试');
+    await run.click();
+    const logs = page.locator('#council-sandbox-terminal');
+    await logs.getByText(/隔离容器不可用|隔离容器测试失败|fixture complete/).first().waitFor({timeout:30000});
+    const result = (await engine({Op:'state'})).Tasks[0];
+    if (result.Status === 'tested') {
+      assert.match(result.Output, /fixture complete/);
+      report.checks.push('Authorized test completed in Docker');
+    } else {
+      assert.equal(result.Status, 'written');
+      assert.match(await logs.innerText(), /隔离容器不可用|隔离容器测试失败/);
+      assert.ok(await run.isEnabled());
+      report.checks.push('Docker failure surfaced in the real task log and the written task stayed retryable');
+    }
+    await capture(page, '10-sandbox');
   });
   assert.deepEqual(report.pageErrors, []);
   assert.deepEqual(report.consoleErrors, []);

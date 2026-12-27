@@ -93,6 +93,7 @@ export interface UserWorkspace {
   primaryChannelId: string;
   accentHex: string;
   createdAt: string;
+  sessions?: Array<{ id: string; topic: string; updatedAt?: string }>;
 }
 
 export interface MessageReplyRef {
@@ -128,6 +129,7 @@ export interface DeliberationMessage {
   timestamp: string;
   content: string;
   readReceipt?: 'sent' | 'read';
+  pending?: boolean;
   replyTo?: MessageReplyRef;
   reaction?: string;
   stepsSummary?: string;

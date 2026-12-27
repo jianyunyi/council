@@ -5,11 +5,8 @@ import {
   Terminal as TerminalIcon,
   Globe,
   GitBranch,
-  UploadCloud,
+  ArrowRight,
   Play,
-  RotateCw,
-  ShieldAlert,
-  CheckCircle2,
   Copy,
   Check,
   Lock,
@@ -30,18 +27,21 @@ import { PaneSeparator, usePaneHeightLimit, type ResizePane } from './PaneSepara
 interface SandboxViewProps {
   agents: AgentMember[];
   activeAgentId: string;
-  targetPrNumber?: number;
-  autoRunTests?: boolean;
+  busy?: boolean;
+  actionLabel?: string;
   terminalHistoryLimit?: number;
   terminalHeight?: number;
   resizePane?: ResizePane;
   stopResizing?: () => void;
   onSelectAgent: (agentId: string) => void;
-  onPushToPr: (agent: AgentMember) => number;
+  onTaskAction?: () => void;
+  testCommand?: string;
+  runDisabledReason?: string;
+  onRunTests?: () => Promise<string>;
   onChangePermission: (agentId: string, permission: WorkspacePermission) => void;
   onInspectAgent: (agentId: string) => void;
   onSwitchWorkspace: (agentId: string, branch: string) => void;
-  onOpenCreateWorkspace: (agentId: string) => void;
+  onOpenCreateWorkspace?: (agentId: string) => void;
   onOpenSettings?: (category?: SettingsCategory) => void;
 }
 
@@ -50,14 +50,17 @@ type SandboxTab = 'files' | 'diff' | 'preview';
 export const SandboxView: React.FC<SandboxViewProps> = ({
   agents,
   activeAgentId,
-  targetPrNumber = 142,
-  autoRunTests = true,
+  busy = false,
+  actionLabel,
   terminalHistoryLimit = 2000,
   terminalHeight,
   resizePane,
   stopResizing,
   onSelectAgent,
-  onPushToPr,
+  onTaskAction,
+  testCommand,
+  runDisabledReason,
+  onRunTests,
   onChangePermission,
   onInspectAgent,
   onSwitchWorkspace,
@@ -70,26 +73,20 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
     enabledAgents.find((a) => a.id === activeAgentId) || enabledAgents[0];
   const [tab, setTab] = useState<SandboxTab>('files');
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
-  const [extraLogs, setExtraLogs] = useState<string[]>([]);
-  const [terminalInput, setTerminalInput] = useState('');
+  const [runError, setRunError] = useState('');
   const [terminalOpen, setTerminalOpen] = useState(true);
   const [previewTerminalHeight, setPreviewTerminalHeight] = useState(172);
   const { ref: viewportRef, limit: terminalLimit } = usePaneHeightLimit('terminal', 0.6);
   const terminalSize = Math.min(terminalHeight ?? previewTerminalHeight, terminalLimit);
-  const [pushedNotice, setPushedNotice] = useState<string | null>(null);
   const [copiedFile, setCopiedFile] = useState(false);
 
-  // Interactive Sandbox Simulation state
-  const [dispatchedJobs, setDispatchedJobs] = useState(24);
-  const [gateBlocked, setGateBlocked] = useState(false);
 
   const activeAgentKey = activeAgent?.id ?? '';
   const activeBranchKey = activeAgent?.sandbox.branch ?? '';
 
   useEffect(() => {
     setSelectedFileIndex(0);
-    setExtraLogs([]);
-    setPushedNotice(null);
+    setRunError('');
     setCopiedFile(false);
   }, [activeAgentKey, activeBranchKey]);
 
@@ -124,39 +121,11 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
   const activeFile =
     activeAgent.sandbox.files[selectedFileIndex] || activeAgent.sandbox.files[0];
 
-  const runTerminalCommand = (cmd: string) => {
-    const trimmed = cmd.trim();
-    if (!trimmed) return;
+  const handleRunTests = async () => {
+    if (!onRunTests || busy || runDisabledReason) return;
     setTerminalOpen(true);
-
-    let response: string[] = [];
-    if (trimmed.includes('git')) {
-      response = [
-        `On branch ${activeAgent.sandbox.branch}`,
-        `Modified: ${activeAgent.sandbox.files[0]?.path || 'workspace'} (+24 -7)`,
-      ];
-    } else if (trimmed.includes('magpie')) {
-      response = [
-        `Magpie route: ${activeAgent.magpieRoute}`,
-        `Permission: ${activeAgent.permission} · Status: ${activeAgent.status}`,
-      ];
-    } else if (trimmed === 'clear') {
-      setExtraLogs([]);
-      return;
-    } else {
-      response = [
-        `✓ Executed "${trimmed}" inside ${activeAgent.sandbox.runtimeLabel}`,
-        `✓ 0 errors · Ready for Shared Workspace review`,
-      ];
-    }
-
-    setExtraLogs((prev) => [...prev, `$ ${trimmed}`, ...response]);
-  };
-
-  const handleRunTests = () => {
-    runTerminalCommand(
-      `sandbox-exec --worktree=${activeAgent.sandbox.branch} --test`
-    );
+    setRunError('');
+    setRunError(await onRunTests());
   };
 
   const handleCopyFile = () => {
@@ -166,26 +135,10 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
     setTimeout(() => setCopiedFile(false), 1800);
   };
 
-  const handlePush = () => {
-    if (activeAgent.permission !== 'write-approved') {
-      onChangePermission(activeAgent.id, 'write-approved');
-    }
-    if (autoRunTests) {
-      setTerminalOpen(true);
-      setExtraLogs((prev) => [
-        ...prev,
-        `$ sandbox-exec --worktree=${activeAgent.sandbox.branch} --pre-upload-test`,
-        `✓ Pre-upload checks passed inside ${activeAgent.sandbox.runtimeLabel}`,
-      ]);
-    }
-    const updatedPrNum = onPushToPr(activeAgent) || targetPrNumber;
-    setPushedNotice(
-      `Uploaded ${activeAgent.sandbox.branch} to Shared Workspace PR #${updatedPrNum}`
-    );
-    setTimeout(() => setPushedNotice(null), 3500);
-  };
-
   const isWriteApproved = activeAgent.permission === 'write-approved';
+  const logs = activeAgent.sandbox.terminalLogs
+    .flatMap((log) => log.split(/\r?\n/))
+    .slice(-Math.max(1, terminalHistoryLimit));
 
   return (
     <div className="animate-view-in flex flex-col h-full bg-[var(--surface-canvas)]">
@@ -256,7 +209,9 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenCreateWorkspace(activeAgent.id)}
+              disabled={busy || !onOpenCreateWorkspace}
+              title={!onOpenCreateWorkspace ? '请先完成议事并裁决方案' : undefined}
+              onClick={() => onOpenCreateWorkspace?.(activeAgent.id)}
               className="press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
@@ -286,18 +241,17 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={handlePush}
-              className="press-scale inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] dark:hover:bg-[#00d4ae] cursor-pointer whitespace-nowrap"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>
-                {isWriteApproved
-                  ? t('同步至共享 PR', 'Upload to Shared PR')
-                  : t('批准并同步 PR', 'Approve & Upload PR')}
-              </span>
-            </button>
+            {actionLabel && (
+              <button
+                type="button"
+                onClick={onTaskAction}
+                disabled={busy}
+                className="press-scale inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] dark:hover:bg-[#00d4ae] cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>{actionLabel}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -336,12 +290,6 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
             })}
           </div>
 
-          {pushedNotice ? (
-            <span className="animate-popover-in inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-[#00C29F]">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {pushedNotice}
-            </span>
-          ) : (
             <div className="flex items-center gap-2">
               <span className="hidden md:inline text-xs text-[var(--text-muted)] mr-1">
                 {activeAgent.sandbox.runtimeLabel} ·{' '}
@@ -358,21 +306,25 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
                 }`}
               >
                 <TerminalIcon className="w-3.5 h-3.5" />
-                <span>Terminal</span>
+                <span>{t('运行日志', 'Run logs')}</span>
               </button>
               <button
                 type="button"
                 onClick={handleRunTests}
+                title={runDisabledReason || testCommand}
+                disabled={!onRunTests || !!runDisabledReason || busy}
                 className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-xs font-medium bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
-                <span>Run Sandbox</span>
+                <span>{t('运行测试', 'Run tests')}</span>
               </button>
             </div>
-          )}
         </div>
       </div>
 
+      <div className="px-5 py-2 border-b border-[var(--border-hairline)] break-all text-xs text-[var(--text-secondary)]">
+        {runDisabledReason || <>{t('点击运行测试即授权在断网容器执行', 'Run tests authorizes this command in an offline container')} <code>{testCommand}</code></>}
+      </div>
       {/* Sandbox Workspace Viewport + Bottom Resizable Split Terminal */}
       <div ref={viewportRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
@@ -457,72 +409,10 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
 
         {tab === 'preview' && (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
-            <div className="animate-message-in max-w-2xl rounded-[14px] bg-[var(--surface-card)] border border-[var(--border-hairline)] overflow-hidden">
-              <div className="px-4 py-3 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 flex-wrap">
-                <div className="text-xs font-mono text-[var(--text-secondary)] truncate">
-                  {activeAgent.sandbox.previewEndpoint}
-                </div>
-                <span className="text-xs font-mono tabular-nums text-teal-700 dark:text-[#00C29F]">
-                  {activeAgent.sandbox.previewStatus}
-                </span>
-              </div>
-
-              <div className="p-5 space-y-4">
-                <div>
-                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    {activeAgent.sandbox.previewTitle}
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    Interactive Tauri IPC + Go Worker Pool + Magpie Stream sandbox simulator
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                  <div>
-                    <div className="text-[var(--text-muted)]">Magpie Route</div>
-                    <div className="font-mono font-semibold text-[var(--text-primary)] truncate mt-1">
-                      {activeAgent.model}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[var(--text-muted)]">Dispatched Jobs</div>
-                    <div className="font-mono tabular-nums font-semibold text-[var(--text-primary)] mt-1">
-                      {dispatchedJobs} / 512 ring
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[var(--text-muted)]">Tauri Write Gate</div>
-                    <div
-                      className={`font-semibold mt-1 ${
-                        gateBlocked
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-emerald-600 dark:text-[#00C29F]'
-                      }`}
-                    >
-                      {gateBlocked ? 'BLOCKED (Unapproved)' : 'VERIFIED'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setDispatchedJobs((n) => n + 8)}
-                    className="press-scale inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] cursor-pointer"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>Dispatch Go Pool Batch (+8)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGateBlocked((v) => !v)}
-                    className="press-scale inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] text-rose-600 dark:text-rose-400 border border-[var(--border-hairline)] cursor-pointer"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>{gateBlocked ? 'Reset Tauri Gate' : 'Test Unapproved Write'}</span>
-                  </button>
-                </div>
-              </div>
+            <div className="max-w-2xl rounded-[14px] bg-[var(--surface-card)] border border-[var(--border-hairline)] p-5 space-y-2">
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">{activeAgent.sandbox.previewTitle}</h2>
+              <p className="text-xs text-[var(--text-secondary)]">{activeAgent.sandbox.previewStatus}</p>
+              <p className="text-xs font-mono text-[var(--text-muted)]">{activeAgent.sandbox.runtimeLabel} · {activeAgent.sandbox.branch}</p>
             </div>
           </div>
         )}
@@ -547,16 +437,6 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {['git status', 'magpie status', 'clear'].map((cmd) => (
-                    <button
-                      key={cmd}
-                      type="button"
-                      onClick={() => runTerminalCommand(cmd)}
-                      className="px-2 py-0.5 rounded-[7px] text-[11px] font-mono bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors cursor-pointer"
-                    >
-                      {cmd}
-                    </button>
-                  ))}
                   <button
                     type="button"
                     onClick={() => setTerminalOpen(false)}
@@ -570,43 +450,13 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
               </div>
 
               <div className="flex-1 min-h-0 px-4 py-2 font-mono text-xs leading-5 space-y-0.5 overflow-y-auto">
-                {[...activeAgent.sandbox.terminalLogs, ...extraLogs]
-                  .slice(-Math.max(1, terminalHistoryLimit))
-                  .map((log, i) => (
-                    <div
-                      key={i}
-                      className={
-                        log.startsWith('$')
-                          ? 'text-[#00C29F]'
-                          : log.startsWith('✓') || log.startsWith('ok')
-                          ? 'text-emerald-400'
-                          : log.startsWith('WARN')
-                          ? 'text-[#FF8D28]'
-                          : 'text-zinc-300'
-                      }
-                    >
-                      {log}
-                    </div>
-                  ))}
+                {runError && <div role="alert" className="text-rose-400 whitespace-pre-wrap">{runError}</div>}
+                {logs.length === 0 && !runError && <div className="text-zinc-400">{t('暂无运行日志。', 'No run logs yet.')}</div>}
+                {logs.map((log, i) => (
+                  <div key={i} className="whitespace-pre-wrap break-words text-zinc-300">{log}</div>
+                ))}
               </div>
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  runTerminalCommand(terminalInput);
-                  setTerminalInput('');
-                }}
-                className="px-4 py-2 border-t border-white/10 flex items-center gap-2 font-mono text-xs shrink-0"
-              >
-                <span className="text-[#00C29F] select-none">$</span>
-                <input
-                  type="text"
-                  value={terminalInput}
-                  onChange={(e) => setTerminalInput(e.target.value)}
-                  placeholder="Type a sandbox command (e.g. go test -race, git status, magpie)..."
-                  className="flex-1 bg-transparent text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                />
-              </form>
             </div>
           </>
         ) : (
@@ -619,10 +469,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
               <TerminalIcon className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
               <span>
                 Terminal · {activeAgent.sandbox.branch} (
-                {Math.min(
-                  terminalHistoryLimit,
-                  activeAgent.sandbox.terminalLogs.length + extraLogs.length
-                )}{' '}
+                {logs.length}{' '}
                 lines)
               </span>
             </span>

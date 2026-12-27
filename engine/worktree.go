@@ -26,6 +26,7 @@ func runDir(dir, name string, args ...string) (string, error) {
 	return runCommand(c)
 }
 func runCommand(c *exec.Cmd) (string, error) {
+	configureBackgroundProcess(c)
 	var b bytes.Buffer
 	c.Stdout = &b
 	c.Stderr = &b
@@ -166,12 +167,12 @@ func (a *App) work(q Request) (resultErr error) {
 		if !role(w, t.Name).Run {
 			return errors.New("角色缺少运行权限")
 		}
-		if strings.TrimSpace(t.Test) == "" || len(t.Test) > 2000 || strings.ContainsAny(t.Test, "\x00\r\n;&|`$><") {
-			return errors.New("任务没有有效的单行测试命令")
+		if !session.Approved || session.Direct {
+			return errors.New("任务须先获用户裁决")
 		}
-		parts := strings.Fields(t.Test)
-		if len(parts) < 2 || parts[0] != "node" || filepath.IsAbs(parts[1]) || strings.HasPrefix(filepath.Clean(parts[1]), "..") || filepath.Ext(parts[1]) != ".mjs" {
-			return errors.New("仅允许执行工作树内的 Node.js .mjs 测试文件")
+		parts, err := sandboxTestCommand(t.Test)
+		if err != nil {
+			return err
 		}
 		if !containerReady() {
 			return errors.New("隔离容器不可用，保持代码未运行。请启动 Docker Desktop 后重试")
@@ -180,12 +181,7 @@ func (a *App) work(q Request) (resultErr error) {
 		if image == "" {
 			image = "node:22-alpine"
 		}
-		args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "1g", "--cpus", "2", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "-v", t.Dir + ":/workspace:rw", "-w", "/workspace"}
-		for _, mount := range []string{filepath.Join(w.Path, "node_modules"), filepath.Join(w.Path, "vendor")} {
-			if info, statErr := os.Stat(mount); statErr == nil && info.IsDir() {
-				args = append(args, "-v", mount+":/workspace/"+filepath.Base(mount)+":ro")
-			}
-		}
+		args := []string{"run", "--rm", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "1g", "--cpus", "2", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "-v", t.Dir + ":/workspace:rw", "-w", "/workspace"}
 		args = append(args, image)
 		args = append(args, parts...)
 		output, runErr := run("docker", args...)
@@ -371,6 +367,17 @@ func role(w *Workspace, name string) Role {
 func validCommit(t *Task) bool {
 	out, e := run("git", "-C", t.Dir, "rev-parse", "HEAD")
 	return e == nil && strings.TrimSpace(out) == t.Commit
+}
+func sandboxTestCommand(command string) ([]string, error) {
+	if strings.TrimSpace(command) == "" || len(command) > 2000 || strings.ContainsAny(command, "\x00\r\n;&|`$><") {
+		return nil, errors.New("任务没有有效的单行测试命令")
+	}
+	parts := strings.Fields(command)
+	if len(parts) < 2 || parts[0] != "node" || !filepath.IsLocal(parts[1]) || strings.HasPrefix(parts[1], "-") || filepath.Ext(parts[1]) != ".mjs" {
+		return nil, errors.New("仅允许执行工作树内的 Node.js .mjs 测试文件")
+	}
+	parts[1] = filepath.ToSlash(filepath.Clean(parts[1]))
+	return parts, nil
 }
 func dockerReady() bool {
 	_, e := run("docker", "info", "--format", "{{.ServerVersion}}")

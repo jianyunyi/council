@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Terminal,
@@ -7,7 +7,6 @@ import {
   Search,
   ChevronDown,
   ChevronRight,
-  Check,
   FolderKanban,
   SquarePen,
   MessageCircle,
@@ -34,7 +33,7 @@ interface LeftSidebarProps {
     updatedAt?: string;
   }>;
   activeSessionId?: string;
-  onSelectSession?: (sessionId: string) => void;
+  onSelectSession?: (sessionId: string, workspaceId?: string) => void;
   onCreateSession?: () => void;
   userWorkspaces: UserWorkspace[];
   activeWorkspaceId: string;
@@ -154,10 +153,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 }) => {
   const { t } = useI18n();
   const [eyeStyleIdx, setEyeStyleIdx] = useState(0);
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState(() => new Set([activeWorkspaceId]));
   const [agentsExpanded, setAgentsExpanded] = useState(true);
   const [threadsExpanded, setThreadsExpanded] = useState(true);
-  const workspacePickerRef = useRef<HTMLDivElement>(null);
 
   const cycleEyeStyle = () => setEyeStyleIdx((prev) => (prev + 1) % 3);
   const isCompact = density === 'compact';
@@ -183,25 +181,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const isSandboxMode = activeView === 'sandbox';
 
   useEffect(() => {
-    if (!workspaceMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (
-        workspacePickerRef.current &&
-        !workspacePickerRef.current.contains(e.target as Node)
-      ) {
-        setWorkspaceMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setWorkspaceMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [workspaceMenuOpen]);
+    setExpandedWorkspaces((open) => open.has(activeWorkspaceId) ? open : new Set([...open, activeWorkspaceId]));
+  }, [activeWorkspaceId]);
+
+  const toggleWorkspace = (id: string) => setExpandedWorkspaces((open) => {
+    const next = new Set(open);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
 
   const widthSpring =
     reduced || isResizing
@@ -488,147 +476,63 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         ) : (
           /* Expanded Alma-Inspired Minimal Workspace Rail */
           <>
-            {/* 1. Compact Environment / User Workspace Context Selector ("我的主工作区 v") */}
-            <div ref={workspacePickerRef} className="relative px-1">
-              <div className="flex items-center justify-between gap-1">
-                <button
-                  type="button"
-                  onClick={() => setWorkspaceMenuOpen((o) => !o)}
-                  aria-haspopup="menu"
-                  aria-expanded={workspaceMenuOpen}
-                  className="inline-flex items-center gap-1.5 min-w-0 px-1.5 py-1 rounded-[8px] text-[12.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--fill-2)] cursor-pointer transition-colors"
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: activeWorkspace?.accentHex || '#00C29F' }}
-                  />
-                  <span className="truncate">{activeWorkspace?.name}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${
-                      workspaceMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onOpenCreateUserWorkspace}
-                  className="text-[11px] font-medium text-[var(--text-muted)] hover:text-teal-700 dark:hover:text-[#00C29F] px-1.5 py-0.5 rounded-md hover:bg-[var(--fill-1)] cursor-pointer shrink-0 transition-colors"
-                >
-                  + {t('新增', 'New')}
-                </button>
-              </div>
-
-              {workspaceMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label={t('切换个人工作区', 'Switch workspace')}
-                  className="animate-popover-in absolute left-1 right-1 top-full mt-1 rounded-[14px] bg-[var(--surface-card)] border border-[var(--border-hairline)] shadow-lg p-1.5 z-40 space-y-0.5"
-                >
-                  <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-                    {t(`我的工作区 (${userWorkspaces.length})`, `Workspaces (${userWorkspaces.length})`)}
-                  </div>
-                  {userWorkspaces.map((ws) => {
-                    const isCurrent = ws.id === activeWorkspaceId;
-                    return (
-                      <button
-                        key={ws.id}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onSelectWorkspace(ws.id);
-                          setWorkspaceMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[10px] text-left cursor-pointer transition-colors ${
-                          isCurrent
-                            ? 'bg-[var(--fill-2)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--fill-1)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: ws.accentHex }}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium truncate">{ws.name}</div>
-                            <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                              {[ws.rootPath, ws.branch].filter(Boolean).join(' · ')}
-                            </div>
-                          </div>
-                        </div>
-                        {isCurrent && (
-                          <Check className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F] shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })}
-                  <div className="pt-1 mt-1 border-t border-[var(--border-hairline)]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWorkspaceMenuOpen(false);
-                        onOpenCreateUserWorkspace();
-                      }}
-                      className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-[10px] text-xs font-medium text-teal-700 dark:text-[#00C29F] hover:bg-[var(--fill-1)] cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t('新建工作区...', 'New Workspace...')}</span>
-                    </button>
-                      {onImportWorkspace && (
-                        <button type="button" className="w-full text-left px-2 py-1.5 rounded-[10px] text-xs hover:bg-[var(--fill-1)] cursor-pointer"
-                          onClick={() => { setWorkspaceMenuOpen(false); onImportWorkspace(); }}>
-                          {t('导入 Git 仓库', 'Import Git repository')}
-                        </button>
-                      )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {userWorkspaces.some((ws) => ws.id === activeWorkspaceId) && (
-              <section className="px-1 space-y-1">
-                <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-                  <span>{t(`议事会话 (${sessions.length})`, `Sessions (${sessions.length})`)}</span>
-                  <button
-                    type="button"
-                    onClick={onCreateSession}
-                    aria-label={t('新建议事会话', 'Create deliberation session')}
-                    className="inline-flex items-center gap-0.5 text-teal-700 dark:text-[#00C29F] hover:underline cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{t('新建', 'New')}</span>
+            <section aria-label={t('我的工作区', 'My workspaces')} className="px-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 px-1 text-[11px] text-[var(--text-muted)]">
+                <span className="font-semibold">{t('我的工作区', 'Workspaces')}</span>
+                <div className="flex gap-2">
+                  {onImportWorkspace && <button type="button" title={t('导入 Git 仓库', 'Import Git repository')} aria-label={t('导入 Git 仓库', 'Import Git repository')}
+                    onClick={onImportWorkspace} className="hover:underline cursor-pointer">{t('导入', 'Import')}</button>}
+                  <button type="button" onClick={onOpenCreateUserWorkspace} className="text-teal-700 dark:text-[#00C29F] hover:underline cursor-pointer">
+                    + {t('新增', 'New')}
                   </button>
                 </div>
-                <div className="max-h-48 overflow-y-auto space-y-0.5">
-                  {sessions.map((session) => {
-                    const selected = session.id === activeSessionId;
-                    return (
-                      <button
-                        key={session.id}
-                        type="button"
-                        onClick={() => onSelectSession?.(session.id)}
-                        title={session.topic}
-                        aria-current={selected ? 'page' : undefined}
-                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] text-left cursor-pointer transition-colors ${
-                          selected
-                            ? 'bg-[var(--fill-2)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--fill-1)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <MessageCircle className={`w-3.5 h-3.5 shrink-0 ${selected ? 'text-teal-700 dark:text-[#00C29F]' : 'text-[var(--text-muted)]'}`} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[11.5px] font-medium">{session.topic}</span>
-                          {session.updatedAt && (
-                            <span className="block truncate mt-0.5 text-[10px] text-[var(--text-muted)]">{session.updatedAt}</span>
-                          )}
-                        </span>
+              </div>
+              {userWorkspaces.map((ws) => {
+                const isCurrent = ws.id === activeWorkspaceId;
+                const expanded = expandedWorkspaces.has(ws.id);
+                const threads = ws.sessions ?? (isCurrent ? sessions : []);
+                return (
+                  <div key={ws.id} className="min-w-0">
+                    <div className="flex items-center gap-0.5">
+                      <button type="button" onClick={() => toggleWorkspace(ws.id)} aria-expanded={expanded}
+                        aria-label={expanded ? t('收起对话', 'Collapse conversations') + ' · ' + ws.name : t('展开对话', 'Expand conversations') + ' · ' + ws.name}
+                        className="grid place-items-center w-6 h-7 shrink-0 rounded-md hover:bg-[var(--fill-1)] cursor-pointer">
+                        <ChevronDown className={expanded ? 'w-3.5 h-3.5' : 'w-3.5 h-3.5 -rotate-90'} />
                       </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+                      <button type="button" title={ws.rootPath} onClick={() => onSelectWorkspace(ws.id)}
+                        className={'min-w-0 flex-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs cursor-pointer hover:bg-[var(--fill-1)] ' + (isCurrent ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: ws.accentHex }} />
+                        <span className="truncate">{ws.name}</span>
+                      </button>
+                      {isCurrent && onCreateSession && <button type="button" onClick={() => {
+                        setExpandedWorkspaces((open) => new Set([...open, ws.id]));
+                        onCreateSession();
+                      }} title={t('新建议事会话', 'Create deliberation session')} aria-label={t('新建议事会话', 'Create deliberation session')}
+                        className="grid place-items-center w-6 h-7 shrink-0 rounded-md text-teal-700 dark:text-[#00C29F] hover:bg-[var(--fill-1)] cursor-pointer">
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>}
+                    </div>
+                    {expanded && <div className="ml-3.5 mb-1 pl-2 border-l border-[var(--border-hairline)] space-y-0.5">
+                      {threads.length === 0 && <p className="px-2 py-1 text-[11px] text-[var(--text-muted)]">{t('暂无共享对话', 'No shared conversations')}</p>}
+                      {threads.map((session) => {
+                        const selected = isCurrent && session.id === activeSessionId;
+                        return (
+                          <button key={session.id} type="button" title={session.topic} onClick={() => onSelectSession?.(session.id, ws.id)}
+                            aria-current={selected ? 'page' : undefined}
+                            className={'w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] text-left cursor-pointer transition-colors ' + (selected ? 'bg-[var(--fill-2)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--fill-1)]')}>
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[11.5px] font-medium">{session.topic}</span>
+                              {session.updatedAt && <span className="block truncate mt-0.5 text-[10px] text-[var(--text-muted)]">{session.updatedAt}</span>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>}
+                  </div>
+                );
+              })}
+            </section>
 
             {/* 2. Alma-Style Segmented Mode Switcher + Centered Hero Avatar Medallion */}
             <div className="px-1 space-y-2.5">

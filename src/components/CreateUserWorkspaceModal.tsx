@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FolderPlus, FolderGit2, GitBranch, X } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
 import { useI18n } from '../utils/i18n';
 
 interface CreateUserWorkspaceModalProps {
@@ -38,6 +39,8 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
   const [description, setDescription] = useState('');
   const [accentHex, setAccentHex] = useState(ACCENT_PRESETS[0].hex);
   const [error, setError] = useState('');
+  const [picking, setPicking] = useState(false);
+  const locked = busy || picking;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -50,19 +53,37 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
   }, [isOpen, isImport]);
 
   useEffect(() => {
-    if (!isOpen || busy) return;
+    if (!isOpen || locked) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, busy, onClose]);
+  }, [isOpen, locked, onClose]);
 
   if (!isOpen) return null;
 
+  const browse = async () => {
+    if (locked) return;
+    setPicking(true);
+    try {
+      const folder = await invoke<string | null>('pick_workspace_folder', {
+        title: isImport ? t('选择 Git 仓库根目录', 'Select Git repository root') : t('选择或新建工作区文件夹', 'Select or create a workspace folder'),
+      });
+      if (folder) {
+        setRootPath(folder);
+        setError('');
+      }
+    } catch {
+      setError(t('无法打开文件夹选择器，请手动输入路径。', 'Could not open the folder picker. Enter the path manually.'));
+    } finally {
+      setPicking(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (locked) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError(t('请输入工作区名称', 'Please enter a workspace name'));
@@ -88,7 +109,7 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-user-workspace-title"
-      onClick={busy ? undefined : onClose}
+      onClick={locked ? undefined : onClose}
       className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
     >
       <div
@@ -109,8 +130,8 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {isImport
-                  ? t('请输入已有 Git 仓库的根目录，保留当前分支。', 'Enter an existing Git repository root to keep its current branch.')
-                  : t('将创建缺失的目录并初始化 Git 仓库。', 'Missing folders will be created and Git initialized.')}
+                  ? t('请选择已有 Git 仓库的根目录，保留当前分支。', 'Select an existing Git repository root to keep its current branch.')
+                  : t('可选择已有文件夹，或在选择窗口中新建文件夹。', 'Select an existing folder or create one in the picker.')}
               </p>
             </div>
           </div>
@@ -118,7 +139,7 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
           <button
             type="button"
             onClick={onClose}
-            disabled={busy}
+            disabled={locked}
             aria-label={t('关闭工作区窗口', 'Close workspace dialog')}
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-panel)] cursor-pointer"
           >
@@ -126,8 +147,8 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} onChange={() => setError('')} aria-busy={busy}>
-          <fieldset disabled={busy} className="p-5 space-y-4 min-w-0">
+        <form onSubmit={handleSubmit} onChange={() => setError('')} aria-busy={locked}>
+          <fieldset disabled={locked} className="p-5 space-y-4 min-w-0">
             <label className="block space-y-1.5 text-xs">
               <span className="font-medium text-[var(--text-secondary)]">
                 {t('工作区名称', 'Workspace Name')}
@@ -143,21 +164,31 @@ export const CreateUserWorkspaceModal: React.FC<CreateUserWorkspaceModalProps> =
             </label>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <label className={isImport ? 'sm:col-span-3 block space-y-1.5 text-xs' : 'sm:col-span-2 block space-y-1.5 text-xs'}>
-                <span className="font-medium text-[var(--text-secondary)]">
+              <div className="sm:col-span-3 space-y-1.5 text-xs">
+                <label htmlFor="workspace-directory" className="font-medium text-[var(--text-secondary)]">
                   {t('工作区目录', 'Workspace Directory')}
-                </span>
-                <div className="relative">
-                  <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={rootPath}
-                    onChange={(e) => setRootPath(e.target.value)}
-                    placeholder="F:\projects\my-app"
-                    className="w-full h-9 pl-8 pr-3 rounded-lg font-mono text-xs bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
-                  />
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="workspace-directory"
+                      type="text"
+                      value={rootPath}
+                      onChange={(e) => setRootPath(e.target.value)}
+                      placeholder="F:\projects\my-app"
+                      className="w-full h-9 pl-8 pr-3 rounded-lg font-mono text-xs bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={browse}
+                    className="shrink-0 h-9 px-3 rounded-lg font-medium border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--surface-panel)] cursor-pointer"
+                  >
+                    {t('浏览…', 'Browse…')}
+                  </button>
                 </div>
-              </label>
+              </div>
 
               {!isImport && (
                 <label className="block space-y-1.5 text-xs">
