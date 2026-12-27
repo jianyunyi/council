@@ -26,6 +26,7 @@ type Message struct {
 	Failed, Retryable                        bool
 	RetryRole                                int
 	ReplyTo                                  string `json:",omitempty"`
+	Delegated                                bool   `json:",omitempty"`
 }
 type Event struct{ At, Issue, Action, Detail, Prev, Hash string }
 type Session struct {
@@ -366,17 +367,32 @@ func (a *App) handle(q Request) error {
 		}
 		return nil
 	case "session-switch":
+		target := a.Current
+		if q.Path != "" {
+			target = -1
+			for i, space := range a.Spaces {
+				if space.Path == q.Path {
+					target = i
+					break
+				}
+			}
+			if target < 0 {
+				return errors.New("找不到工作区")
+			}
+			w = a.Spaces[target]
+		}
 		for i := range w.Sessions {
 			s := &w.Sessions[i]
 			if s.ID != q.ID {
 				continue
 			}
 			if s.Direct {
-				if len(s.Seats) != 1 {
+				if target != a.Current || len(s.Seats) != 1 {
 					return errors.New("私聊角色无效")
 				}
 				return a.openDirect(s.Seats[0])
 			}
+			a.Current = target
 			w.ActiveSessionID = s.ID
 			a.save("切换议题", "")
 			return nil
@@ -411,6 +427,10 @@ func (a *App) handle(q Request) error {
 		w.Exclude = q.Text
 		a.save("议事设置", "")
 		return nil
+	case "document":
+		s, e := readSessionDocument(w, q.ID, q.Path)
+		a.preview = s
+		return e
 	case "read":
 		s, e := readFile(w, q.Path)
 		a.preview = s
@@ -468,6 +488,6 @@ func main() {
 		if w := a.w(); w != nil {
 			w.Files = files(w)
 		}
-		enc.Encode(map[string]any{"State": a.State, "Error": reason, "Preview": a.preview})
+		enc.Encode(map[string]any{"State": a.State, "Error": reason, "Preview": a.preview, "Database": filepath.Join(a.home, "council.db"), "Documents": sessionDocuments(a.w())})
 	}
 }

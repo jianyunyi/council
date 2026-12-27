@@ -129,10 +129,15 @@ func TestProviderRoutingAndTaskModel(t *testing.T) {
 	if s.Messages[1].Mode != "live" || s.Messages[1].Model != "gpt-4.1" {
 		t.Fatal("explicit model ID must win over role name")
 	}
+	if err := a.handle(Request{Op: "mention", Role: 2, Text: "excluded"}); err == nil || s.Calls != 1 || len(s.Messages) != 2 {
+		t.Fatal("an unseated role received this session's context")
+	}
+	s.Seats = []int{1, 2}
 	providerCall(t, a, Request{Op: "mention", Role: 2, Text: "question"})
 	if s.Messages[3].Mode != "demo" {
 		t.Fatal("unmatched role was routed to a custom provider")
 	}
+	s.Seats = []int{1}
 	exact.Connected = false
 	providerCall(t, a, Request{Op: "provider-save", Provider: exact})
 	providerCall(t, a, Request{Op: "step"})

@@ -25,6 +25,7 @@ import {
 import { AgentMember } from '../types/council';
 import { ModelBadgeIcon } from './ModelIcons';
 import { useI18n } from '../utils/i18n';
+import { NativeBrowserPage } from './NativeBrowserPage';
 
 interface BrowserTab {
   id: string;
@@ -43,6 +44,7 @@ interface BrowserBookmark {
 
 interface BrowserViewProps {
   agents: AgentMember[];
+  covered?: boolean;
   onSendToChat: (url: string, title: string) => void;
   onOpenSandbox: (agentId: string) => void;
 }
@@ -100,6 +102,7 @@ function normalizeUrl(raw: string): { ok: true; url: string } | { ok: false; err
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return { ok: false, error: '请移除网址中的用户名或密码。' };
       return { ok: true, url: parsed.toString() };
     } catch {
       return { ok: false, error: '请输入有效的网址，例如 https://docs.github.com' };
@@ -112,6 +115,7 @@ function normalizeUrl(raw: string): { ok: true; url: string } | { ok: false; err
   }
 
   if (trimmed.includes('.') && !/\s/.test(trimmed)) {
+    if (trimmed.split('/')[0].includes('@')) return { ok: false, error: '请移除网址中的用户名或密码。' };
     try {
       const parsed = new URL(`https://${trimmed}`);
       return { ok: true, url: parsed.toString() };
@@ -120,7 +124,7 @@ function normalizeUrl(raw: string): { ok: true; url: string } | { ok: false; err
     }
   }
 
-  // Fallback to Wikipedia search for plain text queries (iframe-friendly)
+  // Fallback to Wikipedia search for plain text queries.
   return {
     ok: true,
     url: `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(trimmed)}`,
@@ -144,6 +148,7 @@ function deriveTitleFromUrl(url: string, agents: AgentMember[]): string {
 
 export const BrowserView: React.FC<BrowserViewProps> = ({
   agents,
+  covered = false,
   onSendToChat,
   onOpenSandbox,
 }) => {
@@ -184,6 +189,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     setAddressDraft(activeTab.url);
     setAddressError('');
   }, [activeTab.id, activeTab.url]);
+
+  useEffect(() => setIframeLoading(false), [activeTab.id]);
 
   useEffect(() => {
     try {
@@ -324,9 +331,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
   const viewportWidthClass =
     viewport === 'mobile'
-      ? 'max-w-[390px] mx-auto border-x border-[var(--border-hairline)]'
+      ? 'w-full max-w-[390px] mx-auto border-x border-[var(--border-hairline)]'
       : viewport === 'tablet'
-      ? 'max-w-[768px] mx-auto border-x border-[var(--border-hairline)]'
+      ? 'w-full max-w-[768px] mx-auto border-x border-[var(--border-hairline)]'
       : 'w-full';
 
   return (
@@ -519,16 +526,15 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           </button>
 
           {!isInternal && (
-            <a
-              href={activeTab.url}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => handleNewTab(activeTab.url)}
               title="在新标签页打开"
-              aria-label="在外部浏览器打开"
+              aria-label="在新标签页打开"
               className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            </button>
           )}
         </div>
       </div>
@@ -731,26 +737,30 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         ) : (
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-              <span>部分站点可能限制内嵌显示；若页面空白，可点击右侧外部链接打开。</span>
-              <a
-                href={activeTab.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-teal-700 dark:text-[#00C29F] hover:underline whitespace-nowrap"
-              >
-                <span>在浏览器新窗口打开</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <span>独立网页视图 · 网页无法读取 Council 工作区</span>
             </div>
             <div className={`flex-1 min-h-0 bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
-              <iframe
-                key={`${activeTab.id}-${activeTab.url}-${reloadNonce}`}
-                src={activeTab.url}
-                title={activeTab.title}
-                onLoad={() => setIframeLoading(false)}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                referrerPolicy="no-referrer"
-                className="w-full h-full border-0"
+              <NativeBrowserPage
+                key={activeTab.id}
+                url={activeTab.url}
+                reload={reloadNonce}
+                covered={covered}
+                onPage={({ kind, url, title }) => {
+                  if (kind === 'started') setIframeLoading(true);
+                  if (kind === 'popup' && url) handleNewTab(url);
+                  if (kind === 'title' && title) {
+                    setTabs((prev) => prev.map((tab) => tab.id === activeTab.id ? { ...tab, title } : tab));
+                  }
+                  if (kind === 'finished') {
+                    setIframeLoading(false);
+                    if (!url) return;
+                    setTabs((prev) => prev.map((tab) => {
+                      if (tab.id !== activeTab.id || tab.url === url) return tab;
+                      const history = [...tab.history.slice(0, tab.historyIndex + 1), url];
+                      return { ...tab, url, history, historyIndex: history.length - 1 };
+                    }));
+                  }
+                }}
               />
             </div>
           </div>

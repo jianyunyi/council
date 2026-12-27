@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { isAppReducedMotion } from '../utils/motion';
@@ -53,8 +53,9 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
     top: number;
     left: number;
     width: number;
+    maxHeight: number;
     openUp: boolean;
-  }>({ top: 0, left: 0, width: menuMinWidth, openUp: false });
+  }>({ top: 0, left: 0, width: menuMinWidth, maxHeight: 0, openUp: false });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -82,24 +83,24 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const estimatedHeight = Math.min(320, options.length * 36 + (showSearch ? 48 : 16));
-    const spaceBelow = window.innerHeight - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-
-    const openUp =
-      placement === 'up'
-        ? true
-        : placement === 'down'
-        ? false
-        : spaceBelow < Math.min(220, estimatedHeight) && spaceAbove > spaceBelow;
-
-    const width = Math.max(rect.width, menuMinWidth);
-    let left = align === 'right' ? rect.right - width : rect.left;
-    left = Math.max(10, Math.min(left, window.innerWidth - width - 10));
-
-    const top = openUp ? Math.max(10, rect.top - 6) : Math.min(window.innerHeight - 10, rect.bottom + 6);
-
-    setCoords({ top, left, width, openUp });
+    const margin = 10;
+    const gap = 6;
+    const viewportBottom = window.innerHeight - margin;
+    const clampTop = (y: number) => Math.max(margin, Math.min(y, viewportBottom));
+    const above = clampTop(rect.top - gap);
+    const below = clampTop(rect.bottom + gap);
+    const spaceAbove = above - margin;
+    const spaceBelow = viewportBottom - below;
+    const minHeight = showSearch ? 92 : 48;
+    const openUp = placement === 'up'
+      ? spaceAbove >= minHeight || spaceAbove >= spaceBelow
+      : placement === 'down'
+      ? spaceBelow < minHeight && spaceAbove > spaceBelow
+      : spaceBelow < Math.min(240, options.length * 36 + (showSearch ? 48 : 16)) && spaceAbove > spaceBelow;
+    const width = Math.min(Math.max(rect.width, menuMinWidth), Math.max(0, window.innerWidth - 2 * margin));
+    const alignedLeft = align === 'right' ? rect.right - width : rect.left;
+    const left = Math.max(margin, Math.min(alignedLeft, window.innerWidth - width - margin));
+    setCoords({ top: openUp ? above : below, left, width, maxHeight: openUp ? spaceAbove : spaceBelow, openUp });
   };
 
   useEffect(() => {
@@ -110,7 +111,6 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
       options.findIndex((o) => o.value === value)
     );
     setActiveIndex(idx);
-    computePosition();
 
     const focusTimer = window.requestAnimationFrame(() => {
       if (showSearch) {
@@ -138,26 +138,33 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
       }
     };
 
-    const handleResizeOrScroll = (e: Event) => {
-      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
-        return;
-      }
-      computePosition();
-    };
-
     window.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleKeyDown, true);
-    window.addEventListener('resize', handleResizeOrScroll);
-    window.addEventListener('scroll', handleResizeOrScroll, true);
 
     return () => {
       window.cancelAnimationFrame(focusTimer);
       window.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleKeyDown, true);
-      window.removeEventListener('resize', handleResizeOrScroll);
-      window.removeEventListener('scroll', handleResizeOrScroll, true);
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = (event?: Event) => {
+      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      computePosition();
+    };
+    update();
+    const observer = new ResizeObserver(() => update());
+    if (triggerRef.current) observer.observe(triggerRef.current);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, align, menuMinWidth, options.length, placement, showSearch]);
 
   const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
@@ -219,15 +226,17 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
               left: `${coords.left}px`,
               top: `${coords.top}px`,
               width: `${coords.width}px`,
-              transform: coords.openUp ? 'translateY(-100%)' : undefined,
+              maxHeight: coords.maxHeight,
+              translate: coords.openUp ? '0 -100%' : undefined,
+              visibility: coords.maxHeight > 0 ? undefined : 'hidden',
               zIndex: 120,
             }}
             className={`${
               reduced ? '' : 'animate-popover-in'
-            } rounded-[15px] bg-[var(--surface-card)] border border-[var(--border-hairline)] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] p-1.5 text-left`}
+            } flex flex-col overflow-hidden rounded-[15px] bg-[var(--surface-card)] border border-[var(--border-hairline)] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] p-1.5 text-left`}
           >
             {showSearch && (
-              <div className="px-1.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)]">
+              <div className="shrink-0 px-1.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)]">
                 <div className="flex items-center gap-1.5 h-7 px-2 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] focus-within:ring-2 focus-within:ring-teal-500/40">
                   <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <input
@@ -247,7 +256,7 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
 
             <div
               ref={listRef}
-              className="max-h-[240px] overflow-y-auto no-scrollbar space-y-0.5"
+              className="min-h-0 max-h-[240px] overflow-y-auto no-scrollbar space-y-0.5"
             >
               {filteredOptions.length === 0 ? (
                 <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">

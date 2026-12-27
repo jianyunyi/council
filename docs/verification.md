@@ -1,5 +1,34 @@
 # Council 实施与验收
 
+## 本地修复包
+
+2026-12-27，本次包与散列见[交接记录](handoff.md)。Windows 回归使用同一安装包内解出的程序，隔离 SQLite 数据与 WebView2 用户目录。下列证据路径相对仓库根目录，位于 Git 忽略的本机工作目录。
+
+| 范围 | 结果和证据 |
+| --- | --- |
+| 适配器与引擎 | 12 项 Node 测试和 Go 套件通过。包括模型工具往返、空命令拒绝、会话和文档隔离。work/windows-local-fixes/integration-tests2.log |
+| Windows 构建 | NSIS x64 构建通过，解出的 LICENSE 与仓库一致。work/windows-local-fixes/workspace-build.log |
+| 原生系统交互 | 6 项通过。检查无可见终端、取消保留原值、选择或新建目录、Git 初始化和导入分支。work/windows-local-fixes/native-jlRKQJ/report.json |
+| 真实桌面程序 | 22 项通过，页面错误、控制台错误、CSP 违规均为零。覆盖跨工作区对话、私聊、发送顺序、面板尺寸、提案与工作树文档、WebView2 及运行失败可重试。work/v3-desktop/run-GkrzdX/result.json |
+| Edge 组件 | 4 项通过。连接、断开、失败、重试、键盘和拖拽均用模拟回调验证，含小窗口菜单和重播入口移除。work/windows-local-fixes/interaction-PGwSPS/result.json |
+| 沙盒交互 | 组件回调用例见 work/windows-local-fixes/sandbox-component/result.json。桌面程序使用本机网关返回的测试文档和脚本，在临时 Git 仓库创建真实独立工作树。点击运行后 Docker 引擎不可用，任务保持已写入状态。没有在宿主机运行脚本 |
+
+本机网页同时设置 X-Frame-Options DENY 和 CSP frame-ancestors 'none'。标题回传、前后页面切换、手机宽度及标签切换均在桌面程序中检查。网关使用离线演练和回环 HTTP 服务，没有以外部模型生成或真实容器通过计入结果。
+
+初次原生导入回归仍查找旧菜单，改为检查新侧栏和导入后的实际分支再通过。组件回归曾在加载测试页时超时，改为等待 DOM 就绪并等待实际控件。安装向导和外部服务未在本轮验证。
+
+在项目根目录复测时，先构建并将待测包解到独立目录。下列桌面命令以本次解包目录为例。测试只在临时工作区内创建 Git 初始提交。
+
+~~~powershell
+npm test
+npm run desktop:build
+node tests/desktop/interaction-components.mjs
+node tests/desktop/native-probe.mjs work/windows-local-fixes/workspace/payload/council.exe
+node tests/desktop/verify.mjs work/windows-local-fixes/workspace/payload
+~~~
+
+## 历史验证计划与记录
+
 1. 使用本地模拟角色，验证议事顺序、缺席、预算和裁决。使用临时仓库验证并行任务、拒绝越权、来源记录与合并前检查。
 2. Go 单进程拥有工作区、事件和权限。Node 只接收选定上下文，负责协议转换。SQLite 事务持久化，JSONL 可重建，Git 携带脱敏摘要。用本机流式服务测试真实传输。
 3. React 管理工作台视图。Tauri 通过私有标准输入输出与 Go 通信。对照原生窗口检查角色、议事、授权、差异与审计。
@@ -44,3 +73,11 @@ v3 接入了只读角色私聊、会话内引用、面板调整和主题设置�
 `npm test` 和 `npm run desktop:build` 通过。使用 0.3.0 和 0.3.1 安装包解包后的真实 Tauri 程序，在隔离的 SQLite 和 WebView2 配置中通过 17 项回归。验证左右侧栏和输入区、终端的拖动、键盘调节、重置和尺寸恢复，并检查窄屏仍显示评审抽屉入口。
 
 最初的回归受到侧栏过渡动画和 Windows 显示缩放影响。脚本现会等待实际宽度稳定，并为评审布局指定宽窄视口。外部模型生成和安装向导未在本轮验证。复跑命令、散列和证据见 [0.3.1 验收记录](acceptance-2026-12-24.md#2026-12-27-windows-031-面板调节验收)。
+
+## 2026-12-27 MITNC‑1.1 许可验收
+
+Council 自有代码与文档采用 [MITNC‑1.1](../LICENSE)，版权署名为 jianyunyi。仓库的许可正文与上游 v1.1 模板一致，只有版权行不同。第三方组件及资源继续适用各自的许可证。
+
+`npm test` 和 `npm run desktop:build` 通过。使用 7-Zip 从 Windows x64 NSIS 验证包中提取 `LICENSE`，其 SHA-256 与仓库文件一致。原始 v0.3.1 安装包的 SHA-256 保持不变。结果保存在 `work/license-mitnc-1.1/c32bb26d253e4b339838601a83a8b918/result.json`。
+
+本轮未运行安装向导，未完成第三方许可审计，也未修改 GitHub Release。MITNC‑1.1 未经 OSI 批准，无法满足 SignPath Foundation 的开源许可证要求。

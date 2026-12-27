@@ -18,7 +18,6 @@ import {
   Download,
   LogIn,
   LogOut,
-  Play,
   Sun,
   Moon,
   Server,
@@ -69,7 +68,6 @@ interface SettingsModalProps {
   account: UserAccount | null;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onSignOut: () => void;
-  onReplayIntro: () => void;
 }
 
 interface SettingMeta {
@@ -386,7 +384,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   account,
   onOpenAuth,
   onSignOut,
-  onReplayIntro,
 }) => {
   const { locale, t } = useI18n();
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
@@ -963,19 +960,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <span>{t('深色', 'Dark')}</span>
                         </button>
                       </div>
-                      {!isSearching && category === 'appearance' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onReplayIntro();
-                          }}
-                          className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--surface-panel)] border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
-                          <span>{t('重播开场动画', 'Replay Intro')}</span>
-                        </button>
-                      )}
                     </div>
                   </div>
                 )}
@@ -1350,7 +1334,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                               <div className="shrink-0 flex items-center justify-end">
                                 <PlugConnectButton
-                                  key={status?.error ? 'failed' : 'ready'}
                                   compact
                                   disabled={busy}
                                   connected={prov.connected}
