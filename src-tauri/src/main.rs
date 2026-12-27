@@ -46,11 +46,14 @@ fn engine_command(app: &tauri::AppHandle, home: &PathBuf) -> Result<Command, Box
 }
 
 #[tauri::command]
-fn engine_request(
-    app: tauri::AppHandle,
-    engine: tauri::State<'_, Engine>,
-    request: Value,
-) -> Result<Value, String> {
+async fn engine_request(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || request_sync(app, request))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
+    let engine = app.state::<Engine>();
     let mut process = engine.0.lock().map_err(|_| "引擎状态锁不可用".to_string())?;
     let request = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(process.input, "{request}").map_err(|error| format!("Go 请求写入失败：{error}"))?;
@@ -73,7 +76,12 @@ fn engine_request(
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let home = app.path().app_data_dir()?.join("engine");
+            let data_dir = match std::env::var_os("COUNCIL_TEST_DATA_DIR").map(PathBuf::from) {
+                Some(path) if path.is_absolute() => path,
+                Some(_) => return Err("COUNCIL_TEST_DATA_DIR requires an absolute path".into()),
+                None => app.path().app_data_dir()?,
+            };
+            let home = data_dir.join("engine");
             std::fs::create_dir_all(&home)?;
             let mut command = engine_command(app.handle(), &home)?;
             let mut child = command

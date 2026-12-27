@@ -151,6 +151,7 @@ interface StreamingReplyTextProps {
   messageId: string;
   content: string;
   animate: boolean;
+  liveStreaming?: boolean;
   fontSize?: number;
   onOpenBrowser?: () => void;
   onComplete?: () => void;
@@ -160,6 +161,7 @@ export const StreamingReplyText: React.FC<StreamingReplyTextProps> = ({
   messageId,
   content,
   animate,
+  liveStreaming = false,
   fontSize = 13,
   onOpenBrowser,
   onComplete,
@@ -244,6 +246,12 @@ export const StreamingReplyText: React.FC<StreamingReplyTextProps> = ({
       {tokens.slice(0, visibleCount).map((tok, idx) =>
         renderToken(tok, idx, shouldAnimate && idx >= visibleCount - 2)
       )}
+      {liveStreaming && (
+        <span
+          aria-hidden="true"
+          className="inline-block w-[7px] h-[14px] ml-1 align-middle rounded-[2px] bg-teal-600 dark:bg-[#00C29F] animate-pulse"
+        />
+      )}
     </p>
   );
 };
@@ -251,7 +259,7 @@ export const StreamingReplyText: React.FC<StreamingReplyTextProps> = ({
 interface StreamingCodeBlockProps {
   messageId: string;
   filePath: string;
-  action: 'created' | 'modified';
+  action: 'created' | 'modified' | 'preview';
   additions: number;
   deletions: number;
   snippet: string;
@@ -343,10 +351,10 @@ export const StreamingCodeBlock: React.FC<StreamingCodeBlockProps> = ({
         </span>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          <span className="tabular-nums">
+          {action !== 'preview' && <span className="tabular-nums">
             <span className="text-emerald-600 dark:text-[#00C29F]">+{additions}</span>{' '}
             <span className="text-rose-600 dark:text-rose-400">-{deletions}</span>
-          </span>
+          </span>}
           {copyButton}
         </div>
       </div>

@@ -24,6 +24,7 @@ import { useI18n } from '../utils/i18n';
 interface AgentDetailModalProps {
   agent: AgentMember | null;
   sharedFiles: SharedWorkspaceFile[];
+  controls?: React.ReactNode;
   onClose: () => void;
   onEnterWorkspace: (agentId: string) => void;
   onStartChat: (agentId: string) => void;
@@ -41,6 +42,7 @@ const STATUS_TEXT: Record<AgentMember['status'], string> = {
 export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({
   agent,
   sharedFiles,
+  controls,
   onClose,
   onEnterWorkspace,
   onStartChat,
@@ -150,8 +152,9 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({
                 <span>Status &amp; Telemetry</span>
               </div>
               <div className="text-[var(--text-primary)] font-medium tabular-nums">
-                {STATUS_TEXT[agent.status]} · {agent.tokensUsed.toLocaleString()} tokens ·{' '}
-                {agent.avgLatencySec}s avg
+                {STATUS_TEXT[agent.status]}
+                {agent.tokensUsed != null && ' · ' + agent.tokensUsed.toLocaleString() + ' tokens'}
+                {agent.avgLatencySec != null && ' · ' + agent.avgLatencySec + 's avg'}
               </div>
             </div>
 
@@ -261,6 +264,7 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({
           </div>
         </div>
 
+        {controls}
         {/* Footer Actions: Enter AI Workspace & Chat with AI */}
         <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] bg-[var(--surface-panel)] flex items-center justify-between gap-3 flex-wrap">
           <button

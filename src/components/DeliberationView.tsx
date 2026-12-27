@@ -46,6 +46,7 @@ import {
   markStreamCompleted,
 } from './StreamingReply';
 import { useI18n } from '../utils/i18n';
+import { PaneSeparator, usePaneHeightLimit, type ResizePane } from './PaneSeparator';
 
 export interface DelegateAgentPayload {
   fromAgentId?: string;
@@ -66,6 +67,9 @@ interface DeliberationViewProps {
   skills: SkillCommand[];
   account?: UserAccount | null;
   composerDraft: string;
+  composerHeight?: number | null;
+  resizePane?: ResizePane;
+  stopResizing?: () => void;
   onComposerDraftChange: (val: string) => void;
   selectedModel: string;
   onSelectModel: (model: string) => void;
@@ -110,18 +114,7 @@ const DELEGATE_TASK_PRESETS_EN = [
   'Evaluate performance overhead and refactor',
 ];
 
-const STREAMING_STEPS = [
-  'Reading Shared Workspace files & dependency graph',
-  'Generating code changes inside isolated AI sandbox',
-  'Running tests & preparing Shared Workspace diff preview',
-];
 
-const QUICK_PROMPTS_GROUP = [
-  '@deepseek 优化 Go WorkerPool 优雅停机超时机制',
-  '@gpt 审查 NestJS SSE 断线重连与背压边界',
-  '@claude /security-audit 检查 Tauri FS 能力声明',
-  '@kimi /trend-eval 评估 Magpie 本地 WebGPU 回退方案',
-];
 
 interface IncomingAiBubbleBodyProps {
   msg: DeliberationMessage;
@@ -174,7 +167,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
     shouldStream ? 'text' : 'done'
   );
   const peerAgents = agents.filter(
-    (a) => a.handle.toLowerCase() !== msg.senderHandle.toLowerCase()
+    (a) => a.enabledInWorkspace && a.handle.toLowerCase() !== msg.senderHandle.toLowerCase()
   );
   const [delegateOpen, setDelegateOpen] = useState(false);
   const [delegateTargetId, setDelegateTargetId] = useState(
@@ -206,8 +199,9 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
     onScrollToEnd();
   };
 
-  const showCodeBlock = hasCodeBlock && (stage === 'code' || stage === 'done');
-  const showFooter = stage === 'done';
+  const showCodeBlock =
+    hasCodeBlock && (stage === 'code' || stage === 'done') && !msg.liveStreaming;
+  const showFooter = stage === 'done' && !msg.liveStreaming;
 
   return (
     <div
@@ -244,7 +238,8 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
       <StreamingReplyText
         messageId={msg.id}
         content={msg.content}
-        animate={shouldStream}
+        animate={shouldStream && !msg.liveStreaming}
+        liveStreaming={Boolean(msg.liveStreaming)}
         fontSize={fontSize}
         onOpenBrowser={() => onNavigateView('browser')}
         onComplete={handleTextComplete}
@@ -541,6 +536,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   skills,
   account = null,
   composerDraft,
+  composerHeight = null,
+  resizePane,
+  stopResizing,
   onComposerDraftChange,
   selectedModel,
   onSelectModel,
@@ -572,6 +570,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   const [phaseFilter, setPhaseFilter] = useState<CouncilPhase | 'all'>('all');
   const streamEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MentionPickerComposerHandle>(null);
+  const { ref: viewRef, limit: composerLimit } = usePaneHeightLimit('composer', 0.4);
+  const [editorHeight, setEditorHeight] = useState(46);
+  const composerSize = Math.min(composerHeight ?? editorHeight, composerLimit);
 
   const dmAgent = channel.isDirect
     ? agents.find((a) => a.id === channel.agentId)
@@ -600,8 +601,8 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   }, [messages, onApprovalDecision]);
 
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isStreaming, streamingStepIndex]);
+    streamEndRef.current?.scrollIntoView({ behavior: messages.at(-1)?.liveStreaming ? 'auto' : 'smooth' });
+  }, [messages.length, isStreaming, streamingStepIndex, messages.at(-1)?.liveStreaming && messages.at(-1)?.content]);
 
   const toggleSteps = (msgId: string) => {
     setExpandedSteps((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
@@ -714,42 +715,18 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   const getAgentMeta = (handle: string) =>
     agents.find((a) => a.handle.toLowerCase() === handle.toLowerCase());
 
-  const targetPrNum = channel.linkedPrNumber ?? 142;
   const quickPrompts = dmAgent
-    ? locale === 'en-US'
-      ? [
-          `Inspect edge cases in sandbox ${dmAgent.worktree}`,
-          `/security-audit Verify permission constraints on current diff`,
-          `Sync verified sandbox diff to PR #${targetPrNum}`,
-        ]
-      : [
-          `请检查当前沙盒 ${dmAgent.worktree} 的边界情况`,
-          `/security-audit 检查当前修改是否符合权限约束`,
-          `把当前沙盒验证结果同步到共享工作区 PR #${targetPrNum}`,
-        ]
-    : channel.isUserWorkspace
-    ? locale === 'en-US'
-      ? [
-          `Analyze workspace architecture and break down next milestones`,
-          `@deepseek Implement core module & unit tests in workspace`,
-          `@claude /security-audit Audit workspace security boundaries`,
-        ]
-      : [
-          `分析当前工作区架构并拆解下一步研发任务`,
-          `@deepseek 为当前工作区生成核心模块与测试代码`,
-          `@claude /security-audit 审查当前工作区安全边界`,
-        ]
-    : locale === 'en-US'
     ? [
-        `@deepseek Optimize Go WorkerPool graceful shutdown timeout`,
-        `@gpt Review NestJS SSE reconnect & backpressure boundaries`,
-        `@claude /security-audit Inspect Tauri FS capability guardrails`,
+        t('帮我梳理这个问题的关键假设', 'Identify the key assumptions behind this problem'),
+        t('列出需要验证的边界情况', 'List the edge cases to verify'),
+        t('总结这次私聊的结论', 'Summarize this conversation'),
       ]
-    : QUICK_PROMPTS_GROUP;
-
-  const latestStepsMsgId = [...filteredMessages]
-    .reverse()
-    .find((m) => m.senderType === 'agent' && m.steps && m.steps.length > 0)?.id;
+    : [
+        t('拆解下一步研发任务', 'Break down the next development tasks'),
+        ...enabledAgents.slice(0, 2).map((agent, i) => agent.handle + ' ' + (i === 0
+          ? t('提出实施方案和测试计划', 'Propose an implementation and test plan')
+          : t('检查当前方案的风险和边界条件', 'Check the risks and edge cases of the current proposal'))),
+      ];
 
   const typingAgent =
     (streamingAgentId ? agents.find((a) => a.id === streamingAgentId) : undefined) ||
@@ -757,7 +734,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
     enabledAgents[0];
 
   return (
-    <div className="animate-view-in flex flex-col h-full bg-[var(--surface-canvas)]">
+    <div ref={viewRef} className="animate-view-in flex flex-col h-full bg-[var(--surface-canvas)]">
       {/* WhatsApp / Instagram DM Header */}
       <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-hairline)] bg-[var(--surface-card)] shrink-0">
         {dmAgent ? (
@@ -794,8 +771,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-[var(--text-secondary)] truncate">
-                  Direct Private Chat · {dmAgent.role} ·{' '}
-                  {dmAgent.permission === 'write-approved' ? 'Write Approved' : 'Read Only'}
+                  {t('私聊', 'Direct chat')} · {dmAgent.role} · {t('只读', 'Read only')}
                 </p>
               </div>
             </div>
@@ -919,21 +895,21 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
       {/* WhatsApp & Instagram DM Asymmetric Bubble Stream */}
       <div className={`flex-1 overflow-y-auto px-3 sm:px-6 ${isCompact ? 'py-2.5 space-y-2.5' : 'py-4 space-y-4'}`}>
         <div className="max-w-3xl mx-auto flex justify-center py-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">
-            Today · Shared Workspace Context Synced
+          <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+            {dmAgent ? t('仅使用当前私聊的上下文', 'Only this conversation is used as context') : channel.topic}
           </span>
         </div>
 
         {filteredMessages.length === 0 ? (
           <div className="py-12 text-center text-sm text-[var(--text-muted)]">
-            No messages recorded in this view yet.
+            {dmAgent ? t('发送第一条私聊消息。', 'Send your first direct message.') : t('还没有消息。输入议题或使用 @ 指定角色。', 'No messages yet. Enter a topic or @mention a role.')}
           </div>
         ) : (
           filteredMessages.map((msg) => {
             const isHuman = msg.senderType === 'human';
             const agentMeta = !isHuman ? getAgentMeta(msg.senderHandle) : undefined;
             const isExpanded =
-              expandedSteps[msg.id] ?? (msg.id === latestStepsMsgId);
+              expandedSteps[msg.id] ?? false;
             const isCopied = copiedCodeId === msg.id;
 
             // Outgoing Human Bubble (Right-aligned WhatsApp / Instagram DM style)
@@ -970,11 +946,11 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                       </button>
                     </div>
 
-                    <div className="relative">
+                    <div className="relative min-w-0">
                       <div className="rounded-2xl rounded-br-sm px-4 py-2.5 bg-[#E6F5F0] text-zinc-900 border border-teal-600/20 dark:bg-[#0D332B] dark:text-zinc-100 dark:border-[#00C29F]/25 text-sm leading-relaxed">
                         {/* Quoted Reply inside Bubble */}
                         {msg.replyTo && (
-                          <div className="mb-2 px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] text-xs">
+                          <div role="note" aria-label={t('引用消息', 'Quoted message')} className="mb-2 px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] text-xs">
                             <div className="font-semibold text-teal-700 dark:text-[#00C29F]">
                               {msg.replyTo.senderHandle}
                             </div>
@@ -996,7 +972,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                           <span>{msg.timestamp}</span>
                           {readReceipts && (
                             <CheckCheck
-                              aria-label="Read by council"
+                              aria-label={t('已保存到会话', 'Saved to session')}
                               className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]"
                             />
                           )}
@@ -1065,8 +1041,33 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                         {!channel.isDirect && (
                           <>
                             <span aria-hidden="true" className="text-[var(--text-muted)]">·</span>
-                            <span className="capitalize text-[var(--text-muted)]">{msg.phase}</span>
+                            <span className="capitalize text-[var(--text-muted)]">{PHASES.find((p) => p.id === msg.phase)?.[locale === 'zh-CN' ? 'labelZh' : 'label']}</span>
                           </>
+                        )}
+                        {msg.liveMeta?.mode === 'live' && (
+                          <span
+                            title={`${msg.liveMeta.providerName || 'API'} · ${msg.liveMeta.modelUsed || ''}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/12 text-emerald-700 dark:text-[#3ce085]"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-[#3ce085]" />
+                            <span>Live API</span>
+                          </span>
+                        )}
+                        {msg.liveMeta?.mode === 'error' && (
+                          <span
+                            title={msg.liveMeta.resolvedUrl || msg.liveMeta.providerName}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/12 text-rose-700 dark:text-rose-400"
+                          >
+                            <span>API Error</span>
+                          </span>
+                        )}
+                        {msg.liveMeta?.mode === 'demo' && (
+                          <span
+                            title={t('离线演练', 'Offline demonstration')}
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--fill-2)] text-[var(--text-muted)]"
+                          >
+                            <span>Demo</span>
+                          </span>
                         )}
                       </div>
 
@@ -1082,6 +1083,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                             })
                           }
                           title="Reply to message"
+                          disabled={msg.liveStreaming}
                           className="p-1 rounded-[8px] hover:bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
                           <CornerUpLeft className="w-3.5 h-3.5" />
@@ -1102,12 +1104,8 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                       <div className="px-1">
                         <button
                           type="button"
-                          onClick={() =>
-                            setExpandedSteps((prev) => ({
-                              ...prev,
-                              [msg.id]: !(prev[msg.id] ?? (msg.id === latestStepsMsgId)),
-                            }))
-                          }
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleSteps(msg.id)}
                           className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-0.5 transition-colors cursor-pointer"
                         >
                           {isExpanded ? (
@@ -1144,7 +1142,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                         onCopySnippet={handleCopySnippet}
                         onNavigateView={onNavigateView}
                         onApprovalDecision={onApprovalDecision}
-                        onDelegateAgent={onDelegateAgent}
+                        onDelegateAgent={msg.liveMeta?.mode === 'error' ? undefined : onDelegateAgent}
                         onScrollToEnd={() =>
                           streamEndRef.current?.scrollIntoView({ behavior: 'auto' })
                         }
@@ -1168,7 +1166,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
         )}
 
         {/* WhatsApp / Instagram DM Incoming Typing + Streaming Sandbox Bubble */}
-        {isStreaming && typingAgent && (
+        {isStreaming && typingAgent && !messages.at(-1)?.liveStreaming && (
           <div className="animate-message-in max-w-3xl mx-auto flex justify-start">
             <div className="flex items-end gap-2.5 max-w-[85%]">
               <button
@@ -1183,9 +1181,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
 
               <div className="min-w-0 max-w-[90%]">
                 <StreamingThinkingPill
-                  label="Thinking"
+                  label={t('等待席位回复', 'Waiting for response')}
                   agentHandle={typingAgent.handle}
-                  steps={STREAMING_STEPS}
+                  steps={[t('已发起议事请求', 'Requested a response')]}
                   activeStepIndex={streamingStepIndex}
                   showSteps={streamImplicitSteps}
                 />
@@ -1198,7 +1196,11 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
       </div>
 
       {/* WhatsApp / Instagram DM Bottom Composer */}
-      <div className="px-4 sm:px-6 pb-4 pt-2.5 border-t border-[var(--border-hairline)] bg-[var(--surface-card)] shrink-0">
+      <div className="px-4 sm:px-6 pb-4 border-t border-[var(--border-hairline)] bg-[var(--surface-card)] shrink-0">
+        {resizePane && stopResizing ? (
+          <PaneSeparator pane="composer" size={composerSize} limit={composerLimit} resize={resizePane}
+            onDragEnd={stopResizing} controls="council-message-composer" className="mb-0.5" />
+        ) : <div className="h-2.5" />}
         <div className="max-w-3xl mx-auto relative">
           {/* Quick Interactive Scenario Triggers when draft is empty */}
           {!composerDraft && !isStreaming && !replyingTo && (
@@ -1265,6 +1267,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
             isStreaming={isStreaming}
             sendOnEnter={sendOnEnter}
             fontSize={fontSize}
+            editorHeight={composerHeight === null ? undefined : composerSize}
+            editorHeightLimit={composerLimit}
+            onEditorHeightChange={setEditorHeight}
           />
         </div>
       </div>

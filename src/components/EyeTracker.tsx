@@ -7,6 +7,8 @@ type EyeStyle = 'dots' | 'slant' | 'squares';
 interface EyeTrackerProps {
   collapsed?: boolean;
   activeCount?: number;
+  styleIdx?: number;
+  onCycleStyle?: () => void;
 }
 
 const EYE_STYLES: EyeStyle[] = ['dots', 'slant', 'squares'];
@@ -20,10 +22,14 @@ const EYE_STYLE_LABEL: Record<EyeStyle, { zh: string; en: string }> = {
 export const EyeTracker: React.FC<EyeTrackerProps> = ({
   collapsed = false,
   activeCount = 4,
+  styleIdx,
+  onCycleStyle,
 }) => {
   const { t } = useI18n();
-  const [eyeStyleIdx, setEyeStyleIdx] = useState(0);
+  const [internalStyleIdx, setInternalStyleIdx] = useState(0);
   const [blinking, setBlinking] = useState(false);
+
+  const eyeStyleIdx = styleIdx !== undefined ? styleIdx % EYE_STYLES.length : internalStyleIdx;
 
   const housingRef = useRef<HTMLButtonElement | null>(null);
   const eyesGroupRef = useRef<HTMLDivElement | null>(null);
@@ -155,7 +161,11 @@ export const EyeTracker: React.FC<EyeTrackerProps> = ({
   const handleCycleStyle = () => {
     setBlinking(true);
     window.setTimeout(() => setBlinking(false), 150);
-    setEyeStyleIdx((prev) => (prev + 1) % EYE_STYLES.length);
+    if (onCycleStyle) {
+      onCycleStyle();
+    } else {
+      setInternalStyleIdx((prev) => (prev + 1) % EYE_STYLES.length);
+    }
   };
 
   const scleraShapeClass =
@@ -236,16 +246,14 @@ export const EyeTracker: React.FC<EyeTrackerProps> = ({
 
       {!collapsed && (
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[12.5px] font-semibold text-[var(--text-primary)] tracking-tight truncate">
-              {t('眼球守望', 'Eye Watcher')}
-            </span>
-            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--fill-2)] text-[var(--text-muted)] shrink-0">
-              {t(EYE_STYLE_LABEL[eyeStyle].zh, EYE_STYLE_LABEL[eyeStyle].en)}
-            </span>
+          <div className="text-[12px] font-semibold text-[var(--text-primary)] tracking-tight truncate leading-tight">
+            {t('眼球守望', 'Eye Watcher')}
           </div>
           <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums leading-tight mt-0.5">
-            {t(`${activeCount} 个 AI 在线守望`, `${activeCount} AIs active`)}
+            {t(
+              `${EYE_STYLE_LABEL[eyeStyle].zh} · ${activeCount} AI 启用`,
+              `${EYE_STYLE_LABEL[eyeStyle].en} · ${activeCount} active`
+            )}
           </div>
         </div>
       )}

@@ -25,8 +25,8 @@ export interface AiProviderConfig {
   agentId?: string;
   endpoint: string;
   apiBaseUrl?: string;
-  apiKey?: string;
-  envRef: string;
+  hasApiKey?: boolean;
+  envRef?: string;
   defaultModel: string;
   availableModels: string[];
   maxConcurrency: number;
@@ -111,7 +111,7 @@ export const DEFAULT_PROVIDERS: AiProviderConfig[] = [
     defaultModel: 'DeepSeek R1',
     availableModels: ['DeepSeek R1', 'DeepSeek V3', 'DeepSeek Coder V2'],
     maxConcurrency: 4,
-    connected: true,
+    connected: false,
     description: '擅长首版系统架构提案、Go 并发引擎与推理分析',
   },
   {
@@ -125,7 +125,7 @@ export const DEFAULT_PROVIDERS: AiProviderConfig[] = [
     defaultModel: 'GPT-4.1',
     availableModels: ['GPT-4.1', 'GPT-4.1 Mini', 'o3-mini'],
     maxConcurrency: 6,
-    connected: true,
+    connected: false,
     description: '擅长代码审查、边界缺陷定位与环形缓冲区优化',
   },
   {
@@ -139,7 +139,7 @@ export const DEFAULT_PROVIDERS: AiProviderConfig[] = [
     defaultModel: 'Claude 3.7 Sonnet',
     availableModels: ['Claude 3.7 Sonnet', 'Claude 3.5 Haiku'],
     maxConcurrency: 4,
-    connected: true,
+    connected: false,
     description: '擅长安全边界评估、Rust/Tauri 沙盒权限审查与长上下文重构',
   },
   {
@@ -153,7 +153,7 @@ export const DEFAULT_PROVIDERS: AiProviderConfig[] = [
     defaultModel: 'Kimi k2',
     availableModels: ['Kimi k2', 'Kimi Long 128k'],
     maxConcurrency: 3,
-    connected: true,
+    connected: false,
     description: '擅长长文档检索、技术演进趋势评估与 MCP/WASI Skill 生态研判',
   },
   {
@@ -180,7 +180,7 @@ export const DEFAULT_PROVIDERS: AiProviderConfig[] = [
     defaultModel: 'Qwen3-Coder-Plus',
     availableModels: ['Qwen3-Coder-Plus', 'Qwen-Max', 'QwQ-32B'],
     maxConcurrency: 6,
-    connected: true,
+    connected: false,
     description: '擅长中文工程需求拆解、跨文件代码生成与长链路重构',
   },
   {

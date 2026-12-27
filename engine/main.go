@@ -22,26 +22,167 @@ type Role struct {
 	Read, Write, Run, Commit, Share bool
 }
 type Message struct {
-	Who, Model, Stage, Text, At, Issue string
-	Failed                             bool
+	Who, Model, Stage, Text, At, Issue, Mode string
+	Failed, Retryable                        bool
+	RetryRole                                int
+	ReplyTo                                  string `json:",omitempty"`
 }
 type Event struct{ At, Issue, Action, Detail, Prev, Hash string }
+type Session struct {
+	ID, Topic, Decision, CreatedAt, UpdatedAt string
+	Direct                                    bool
+	Seats                                     []int
+	Messages                                  []Message
+	Step, Round, Calls, Tokens                int
+	Approved, UsageKnown                      bool
+}
 type Task struct {
 	ID, Issue, Name, Model, Title, Dir, Branch, Base, Target, Diff, Commit, Status, Output, PR, Test, Tree, Decision string
 	Pushed                                                                                                           bool
 	Files                                                                                                            []string
 }
 type Workspace struct {
-	Seats                                                      []int
-	Name, Path, Issue, Topic, Decision, Exclude                string
-	Roles                                                      []Role
-	Messages                                                   []Message
-	Tasks                                                      []Task
-	Events                                                     []Event
-	Step, Round, Calls, Tokens, MaxCalls, MaxTokens, MaxRounds int
-	Approved                                                   bool
-	Files                                                      []string
+	Name, Path, Exclude            string
+	Branch, Description, AccentHex string
+	Roles                          []Role
+	Providers                      []Provider
+	providerKeys                   map[string]string
+	Sessions                       []Session
+	ActiveSessionID                string
+	CouncilSessionID               string
+	Tasks                          []Task
+	Events                         []Event
+	MaxCalls, MaxTokens, MaxRounds int
+	Files                          []string
 }
+
+type workspaceJSON Workspace
+
+func (w *Workspace) UnmarshalJSON(data []byte) error {
+	var current workspaceJSON
+	if err := json.Unmarshal(data, &current); err != nil {
+		return err
+	}
+	*w = Workspace(current)
+	if len(w.Sessions) != 0 || w.ActiveSessionID != "" {
+		return nil
+	}
+
+	var legacy struct {
+		Issue    string
+		Topic    string
+		Decision string
+		Seats    []int
+		Messages []Message
+		Step     int
+		Round    int
+		Calls    int
+		Tokens   int
+		Approved bool
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+
+	type history struct {
+		session Session
+		hasData bool
+	}
+	byID := make(map[string]*history)
+	order := make([]string, 0)
+	get := func(issue string) *history {
+		if issue == "" {
+			return nil
+		}
+		if value := byID[issue]; value != nil {
+			return value
+		}
+		value := &history{session: Session{ID: issue, Round: 1}}
+		byID[issue] = value
+		order = append(order, issue)
+		return value
+	}
+	for _, message := range legacy.Messages {
+		h := get(message.Issue)
+		if h == nil {
+			continue
+		}
+		h.session.Messages = append(h.session.Messages, message)
+		h.hasData = true
+		if h.session.Topic == "" && message.Who == "我" && message.Stage == "议题" {
+			h.session.Topic = message.Text
+			h.session.CreatedAt = message.At
+		}
+		if message.At > h.session.UpdatedAt {
+			h.session.UpdatedAt = message.At
+		}
+		if message.Stage == "方案合并" && !message.Failed {
+			h.session.Decision = message.Text
+		}
+	}
+	for _, task := range w.Tasks {
+		if h := get(task.Issue); h != nil {
+			h.hasData = true
+			if h.session.Topic == "" && strings.TrimSpace(task.Title) != "" {
+				h.session.Topic = task.Title
+			}
+		}
+	}
+	var bootstrap string
+	for _, event := range w.Events {
+		if event.Action == "创建工作区" {
+			bootstrap = event.Issue
+			continue
+		}
+		if event.Issue == bootstrap {
+			continue
+		}
+		if h := get(event.Issue); h != nil {
+			h.hasData = true
+		}
+	}
+	active := get(legacy.Issue)
+	if active != nil && (legacy.Topic != "" || active.hasData) {
+		active.hasData = true
+		if legacy.Topic != "" {
+			active.session.Topic = legacy.Topic
+		}
+		active.session.Decision = legacy.Decision
+		active.session.Seats = append([]int(nil), legacy.Seats...)
+		active.session.Step = legacy.Step
+		active.session.Round = legacy.Round
+		active.session.Calls = legacy.Calls
+		active.session.Tokens = legacy.Tokens
+		active.session.Approved = legacy.Approved
+		active.session.UsageKnown = legacy.Topic != ""
+	}
+	for _, issue := range order {
+		h := byID[issue]
+		if h.hasData && h.session.Topic == "" {
+			h.session.Topic = "历史议题 " + issue
+		}
+		if h.hasData && h.session.Topic != "" {
+			w.Sessions = append(w.Sessions, h.session)
+		}
+	}
+	if active != nil && active.hasData {
+		if active.session.Topic == "" {
+			active.session.Topic = "历史议题 " + active.session.ID
+		}
+		w.ActiveSessionID = active.session.ID
+	}
+	return nil
+}
+
+func (w *Workspace) ActiveSession() *Session {
+	for i := range w.Sessions {
+		if w.Sessions[i].ID == w.ActiveSessionID {
+			return &w.Sessions[i]
+		}
+	}
+	return nil
+}
+
 type State struct {
 	Spaces  []*Workspace
 	Current int
@@ -56,7 +197,19 @@ type App struct {
 	send      func(string)
 	preview   string
 }
+
+// Private fields are serialized only inside the encrypted SQLite snapshot.
+type localSnapshot struct {
+	State
+	Key          string
+	ProviderKeys []map[string]string
+}
+
 type Request struct {
+	ReplyTo                              string
+	Provider                             Provider
+	TimeoutSec                           int
+	Branch, Description, AccentHex       string
 	Seats                                []int
 	Op, Path, Text, ID, Base, Key        string
 	Role, MaxRounds, MaxCalls, MaxTokens int
@@ -93,13 +246,15 @@ func open(home string) *App {
 	var b []byte
 	e = db.QueryRow("SELECT payload FROM local WHERE id=1").Scan(&b)
 	if e == nil {
-		var v struct {
-			State
-			Key string
-		}
+		var v localSnapshot
 		must(json.Unmarshal(crypt(b, false), &v))
 		a.State = v.State
 		a.key = v.Key
+		for i, w := range a.Spaces {
+			if i < len(v.ProviderKeys) {
+				w.providerKeys = v.ProviderKeys[i]
+			}
+		}
 	} else if e != sql.ErrNoRows {
 		panic(e)
 	}
@@ -117,7 +272,12 @@ func (a *App) save(action, info string) {
 	defer tx.Rollback()
 	var line []byte
 	if w := a.w(); w != nil && action != "" {
-		v := Event{At: now(), Issue: w.Issue, Action: action, Detail: info}
+		issue := ""
+		if session := w.ActiveSession(); session != nil {
+			issue = session.ID
+			session.UpdatedAt = now()
+		}
+		v := Event{At: now(), Issue: issue, Action: action, Detail: info}
 		if n := len(w.Events); n > 0 {
 			v.Prev = w.Events[n-1].Hash
 		}
@@ -128,10 +288,11 @@ func (a *App) save(action, info string) {
 		_, e = tx.Exec("INSERT INTO audit(digest,event) VALUES(?,?)", v.Hash, line)
 		must(e)
 	}
-	b, e := json.Marshal(struct {
-		State
-		Key string
-	}{a.State, a.key})
+	snapshot := localSnapshot{State: a.State, Key: a.key}
+	for _, w := range a.Spaces {
+		snapshot.ProviderKeys = append(snapshot.ProviderKeys, w.providerKeys)
+	}
+	b, e := json.Marshal(snapshot)
 	must(e)
 	_, e = tx.Exec("REPLACE INTO local VALUES(1,?)", crypt(b, true))
 	must(e)
@@ -147,6 +308,9 @@ func (a *App) save(action, info string) {
 func (a *App) handle(q Request) error {
 	w := a.w()
 	q.Text = strings.TrimSpace(q.Text)
+	if q.ReplyTo != "" && q.Op != "chat" && q.Op != "note" && q.Op != "mention" {
+		return errors.New("只能引用当前会话中的消息")
+	}
 	switch q.Op {
 	case "state":
 		return nil
@@ -162,14 +326,24 @@ func (a *App) handle(q Request) error {
 		}
 		return errors.New("找不到工作区")
 	case "gateway":
-		a.Base = strings.TrimRight(strings.TrimSpace(q.Base), "/")
-		a.key = q.Key
-		a.HasKey = q.Key != ""
+		base := strings.TrimSpace(q.Base)
+		if base != "" {
+			var err error
+			if base, err = validatedBase(base); err != nil {
+				return err
+			}
+		}
+		if base == "" {
+			a.key = ""
+		} else if base != a.Base || strings.TrimSpace(q.Key) != "" {
+			a.key = strings.TrimSpace(q.Key)
+		}
+		a.Base, a.HasKey = base, a.key != ""
 		a.Models = nil
 		a.save("网关变更", hash(a.Base))
 		return nil
 	case "models":
-		s, e := a.ask(Role{}, "models", "", "", 0)
+		s, e := a.ask(modelRoute{base: a.Base, key: a.key}, "models", "", "", 0, q.TimeoutSec)
 		if e != nil {
 			return e
 		}
@@ -183,6 +357,33 @@ func (a *App) handle(q Request) error {
 		return errors.New("请先创建工作区")
 	}
 	switch q.Op {
+	case "direct":
+		return a.openDirect(q.Role)
+	case "council":
+		if s := w.ActiveSession(); s != nil && s.Direct {
+			w.ActiveSessionID = w.CouncilSessionID
+			a.save("返回议事", "")
+		}
+		return nil
+	case "session-switch":
+		for i := range w.Sessions {
+			s := &w.Sessions[i]
+			if s.ID != q.ID {
+				continue
+			}
+			if s.Direct {
+				if len(s.Seats) != 1 {
+					return errors.New("私聊角色无效")
+				}
+				return a.openDirect(s.Seats[0])
+			}
+			w.ActiveSessionID = s.ID
+			a.save("切换议题", "")
+			return nil
+		}
+		return errors.New("找不到议题")
+	case "provider-save", "provider-models", "provider-remove":
+		return a.provider(q)
 	case "roles":
 		r := q.Member
 		if strings.TrimSpace(r.Name) == "" || r.Model == "" || strings.ContainsAny(r.Name, " @\r\n") || q.Role >= len(w.Roles) {
@@ -225,21 +426,19 @@ func (a *App) handle(q Request) error {
 			}
 			seen[index] = true
 		}
-		w.Seats = append([]int(nil), q.Seats...)
-		w.Issue = id()
-		w.Topic = q.Text
-		w.Step = 0
-		w.Approved = false
-		w.Decision = ""
-		w.Round = 1
-		w.Calls = 0
-		w.Tokens = 0
-		w.Messages = append(w.Messages, Message{"我", "", "议题", q.Text, now(), w.Issue, false})
+		created := now()
+		session := Session{ID: id(), Topic: q.Text, Seats: append([]int(nil), q.Seats...), Round: 1, CreatedAt: created, UpdatedAt: created, UsageKnown: true}
+		session.Messages = append(session.Messages, Message{Who: "我", Stage: "议题", Text: q.Text, At: created, Issue: session.ID})
+		w.Sessions = append(w.Sessions, session)
+		w.ActiveSessionID = session.ID
 		a.save("提出议题", hash(q.Text))
 		return nil
 	case "step", "chat", "note", "mention", "again", "approve":
 		return a.meeting(q)
 	default:
+		if s := w.ActiveSession(); s != nil && s.Direct {
+			return errors.New("请返回议事会话操作任务")
+		}
 		return a.work(q)
 	}
 }

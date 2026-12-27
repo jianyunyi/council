@@ -1,0 +1,469 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createServer as portServer } from 'node:net';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+assert.ok(process.argv[2], 'Usage: node tests/desktop/verify.mjs <current payload> [previous payload]');
+const payload = resolve(process.argv[2]);
+const previous = process.argv[3] && resolve(process.argv[3]);
+const executable = resolve(payload, 'council.exe');
+const binary = readFileSync(executable);
+assert.ok(binary.includes('COUNCIL_TEST_DATA_DIR'), 'This build does not support an isolated engine profile.');
+mkdirSync('work/v3-desktop', { recursive: true });
+const evidence = mkdtempSync(resolve('work/v3-desktop', 'run-'));
+const engineRoot = resolve(evidence, 'app-data');
+const database = resolve(engineRoot, 'engine', 'council.db');
+const workspace = resolve(evidence, 'workspace');
+mkdirSync(engineRoot);
+const alpha = '议题 A 版本迁移';
+const beta = '议题 B 独立评审';
+const privateText = '私聊内容仅供本席位 @gpt';
+const report = {
+  status: 'failed', evidence, executable, sha256: createHash('sha256').update(binary).digest('hex'),
+  engineRoot, workspace, profiles: [], checks: [], pageErrors: [], consoleErrors: [],
+  cspViolations: [], requests: [],
+  providers: 'Built-in offline adapter and loopback HTTP SSE fixture only',
+};
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+const partial = '第一段已到达';
+const final = '，第二段已合并。';
+const release = Promise.withResolvers();
+const server = createServer(async (req, res) => {
+  if (req.url === '/v1/models') {
+    assert.equal(req.headers.authorization, 'Bearer fixture-only-v3');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'gpt-4.1' }] }));
+  }
+  if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+    res.writeHead(404);
+    return res.end();
+  }
+  let raw = '';
+  req.setEncoding('utf8');
+  for await (const part of req) raw += part;
+  const body = JSON.parse(raw);
+  report.requests.push({ model: body.model, stream: body.stream, includesAlpha: raw.includes(alpha), includesBeta: raw.includes(beta) });
+  if (report.requests.length > 2) assert.equal(req.headers.authorization, 'Bearer fixture-only-v3');
+  if (report.requests.length > 1) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Local service unavailable' }));
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+  const send = (event) => res.write('data: ' + JSON.stringify(event) + '\n\n');
+  send({ choices: [{ delta: { content: partial } }] });
+  await release.promise;
+  send({ choices: [{ delta: { content: final }, finish_reason: 'stop' }], usage: { total_tokens: 37 } });
+  res.end('data: [DONE]\n\n');
+});
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const entry = (page, topic) => page.locator('button[title="' + topic + '"]');
+const area = (page) => page.locator('main');
+const capture = async (page, name) => {
+  await page.screenshot({ path: resolve(evidence, name + '.png'), animations: 'disabled', timeout: 5000 });
+};
+
+async function runWindow(label, action, directory = payload) {
+  const app = resolve(directory, 'council.exe');
+  if (app !== executable) {
+    const source = readFileSync(app);
+    assert.ok(source.includes('COUNCIL_TEST_DATA_DIR'), 'Previous build cannot isolate user data');
+    report.previous = { executable: app, sha256: createHash('sha256').update(source).digest('hex') };
+  }
+  const profile = resolve(evidence, 'webview-' + label);
+  mkdirSync(profile);
+  const probe = portServer();
+  const port = await listen(probe);
+  await new Promise((done) => probe.close(done));
+  const url = 'http://127.0.0.1:' + port;
+  const child = spawn(app, [], {
+    cwd: directory, windowsHide: true,
+    env: {
+      ...process.env,
+      COUNCIL_TEST_DATA_DIR: engineRoot,
+      WEBVIEW2_USER_DATA_FOLDER: profile,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-debugging-address=127.0.0.1',
+    },
+  });
+  let browser, page;
+  try {
+    for (let i = 0; i < 100; ++i) {
+      if (child.exitCode !== null) throw Error('Council exited with ' + child.exitCode);
+      if (existsSync(database) && existsSync(resolve(profile, 'EBWebView')) &&
+          await fetch(url + '/json/version').then((res) => res.ok).catch(() => false)) break;
+      await delay(200);
+    }
+    assert.ok(existsSync(database), 'Isolated SQLite file missing, aborting before UI input');
+    assert.ok(existsSync(resolve(profile, 'EBWebView')), 'WebView profile isolation failed');
+    report.profiles.push(profile);
+    browser = await chromium.connectOverCDP(url, { timeout: 7000 });
+    const context = browser.contexts()[0];
+    page = context.pages()[0] ?? await context.waitForEvent('page', { timeout: 7000 });
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', (error) => report.pageErrors.push(error.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') report.consoleErrors.push(msg.text());
+    });
+    await page.addInitScript(() => {
+      window.cspViolations = [];
+      document.addEventListener('securitypolicyviolation', (event) => {
+        window.cspViolations.push([event.effectiveDirective, event.blockedURI]);
+      });
+    });
+    await page.getByRole('navigation').first().waitFor();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('presentation').first().waitFor({ state: 'hidden' });
+    await action(page);
+    report.cspViolations.push(...await page.evaluate(() => window.cspViolations));
+  } catch (err) {
+    release.resolve();
+    if (page) await capture(page, 'failure-' + label).catch(() => {});
+    throw err;
+  } finally {
+    await browser?.close().catch(() => {});
+    if (child.exitCode === null && !child.signalCode) {
+      const ended = once(child, 'exit');
+      child.kill();
+      await ended;
+    }
+  }
+}
+
+async function startSession(page, topic) {
+  await button(page, '新建议事会话').click();
+  await page.getByLabel('Deliberation Objective').fill(topic);
+  await button(page, '开始议事').click();
+  await entry(page, topic).waitFor();
+  await area(page).locator('p').filter({ hasText: topic }).first().waitFor();
+  assert.equal(await entry(page, topic).getAttribute('aria-current'), 'page');
+}
+
+async function sendMessage(page, text) {
+  await page.getByRole('textbox', {name: 'Message composer'}).fill(text);
+  await button(page, 'Send message').click();
+  await area(page).locator('p').filter({hasText: text}).first().waitFor();
+}
+
+async function dragSeparator(page, separator, dx, dy) {
+  await separator.scrollIntoViewIfNeeded();
+  const box = await separator.boundingBox();
+  assert.ok(box, 'Resize handle is outside the viewport');
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(x + dx, y + dy, {steps: 6});
+  } finally {
+    await page.mouse.up();
+  }
+}
+
+const paneValue = async (separator) => Number(await separator.getAttribute('aria-valuenow'));
+const composerSeparator = (page) => page.getByRole('separator', {name: /调整(消息)?输入区高度/});
+const terminalSeparator = (page) => page.getByRole('separator', {name: '调整终端高度'});
+const editor = (page) => page.getByRole('textbox', {name: 'Message composer'});
+const primaryTab = (page, name) => page.getByRole('navigation', {name: 'Primary workspace navigation'}).getByRole('tab', {name, exact: true});
+
+async function checkSession(page, topic, hasProposal) {
+  const main = area(page);
+  const other = topic === alpha ? beta : alpha;
+  await main.locator('p').filter({ hasText: topic }).first().waitFor();
+  await button(page, hasProposal ? '继续 · 质询' : '继续 · 提案').waitFor();
+  assert.equal(await entry(page, topic).getAttribute('aria-current'), 'page');
+  assert.equal(await entry(page, other).getAttribute('aria-current'), null);
+  const transcript = await main.innerText();
+  assert.ok(!transcript.includes(other), 'Messages from the other session leaked');
+  assert.equal(transcript.includes('最小可验证行为'), hasProposal);
+  if (hasProposal) {
+    assert.match(transcript, /1\s*\/\s*12\s*·\s*[1-9][0-9]*\s*\/\s*10000 tokens/);
+    assert.match(transcript, /Demo/);
+  } else {
+    assert.match(transcript, /0\s*\/\s*12\s*·\s*0\s*\/\s*10000 tokens/);
+  }
+}
+
+try {
+  const servicePort = await listen(server);
+  await runWindow('first', async (page) => {
+    await button(page, '创建工作区').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('工作区名称').fill('Council V3 回归');
+    await dialog.getByLabel('工作区目录').fill(workspace);
+    await button(dialog, '创建并进入工作区').click();
+    await button(page, '新建议事会话').waitFor();
+    assert.ok(existsSync(resolve(workspace, '.git')));
+    report.checks.push('Workspace created from the desktop in an isolated Git directory');
+    await startSession(page, alpha);
+    await button(page, '继续 · 提案').click();
+    await button(page, '继续 · 质询').waitFor();
+    await area(page).getByText('Demo', { exact: true }).waitFor();
+    await capture(page, '01-offline-proposal');
+    await startSession(page, beta);
+    await checkSession(page, beta, false);
+    await capture(page, '02-new-session');
+    await entry(page, alpha).click();
+    await checkSession(page, alpha, true);
+    await capture(page, '03-switch-back');
+    report.checks.push('Two sessions have independent messages, stage, usage and active selection');
+  }, previous || payload);
+  await runWindow('private', async (page) => {
+    await checkSession(page, alpha, true);
+    if (previous) report.checks.push('Previous desktop data restored by the new version');
+    await button(page, 'DeepSeek 私聊').click();
+    await button(page, 'Back to council channel').waitFor();
+    assert.ok(!(await area(page).innerText()).includes(alpha));
+    await sendMessage(page, privateText);
+    await area(page).getByText('Demo', {exact: true}).waitFor();
+    assert.equal(await area(page).getByText('deepseek-chat', {exact: true}).count(), 2);
+    assert.equal(await button(page, '指派协办').count(), 0);
+    await area(page).getByTitle('Reply to message').first().click();
+    await sendMessage(page, '引用上一条消息');
+    await area(page).getByRole('note', {name: '引用消息'}).getByText(privateText).waitFor();
+    await area(page).getByText('Demo', {exact: true}).nth(1).waitFor();
+    await capture(page, '03a-direct-reply');
+    await button(page, 'GPT 私聊').click();
+    await area(page).getByRole('heading', {name: /GPT /}).waitFor();
+    assert.ok(!(await area(page).innerText()).includes(privateText));
+    await button(page, 'DeepSeek 私聊').click();
+    await area(page).getByRole('note').getByText(privateText).waitFor();
+    report.checks.push('Private chat, isolated recipient, persisted quoted message and no delegation');
+  });
+  await runWindow('direct-restart', async (page) => {
+    await area(page).getByRole('note').getByText(privateText).waitFor();
+    await button(page, 'Back to council channel').click();
+    await checkSession(page, alpha, true);
+    assert.ok(!(await area(page).innerText()).includes(privateText));
+    report.checks.push('Restart in private chat and return to the original deliberation');
+    await page.evaluate(() => {
+      localStorage.setItem('ai-council-pane-widths-v1', JSON.stringify({ leftWidth: 301, rightWidth: 333 }));
+      localStorage.setItem('ai-council-theme-v1', JSON.stringify('light'));
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const splitter = page.getByRole('separator', {name: '调整左侧栏宽度'});
+    await splitter.waitFor();
+    assert.equal(await splitter.getAttribute('aria-valuenow'), '301');
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false);
+    await splitter.press('ArrowRight');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('ai-council-pane-widths-v1')).left === 311);
+    await page.keyboard.press('Control+b');
+    await splitter.waitFor({state:'hidden'});
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await entry(page, alpha).waitFor();
+    assert.equal(await splitter.count(), 0);
+    await page.keyboard.press('Control+b');
+    await splitter.waitFor();
+    assert.equal(await splitter.getAttribute('aria-valuenow'), '311');
+    await splitter.dblclick();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('ai-council-pane-widths-v1')).left === 272);
+    report.checks.push('V3 theme and pane migration, keyboard resize, collapse, restore and reset');
+
+    const stableSidebarWidth = async (side, width) => {
+      await page.waitForFunction(({side, width}) => {
+        const handles = [...document.querySelectorAll('[role="separator"]')];
+        const handle = handles.find((node) => node.getAttribute('aria-label') === '调整' + side + '侧栏宽度');
+        const pane = side === '左' ? handle?.previousElementSibling : handle?.nextElementSibling;
+        return pane && Math.abs(pane.getBoundingClientRect().width - width) <= 1;
+      }, {side, width});
+    };
+    await stableSidebarWidth('左', 272);
+    const centerWidth = (await area(page).boundingBox()).width;
+    await dragSeparator(page, splitter, 48, 0);
+    const draggedLeft = await paneValue(splitter);
+    assert.ok(draggedLeft >= 318 && draggedLeft <= 322, 'Left pane did not follow the drag');
+    await stableSidebarWidth('左', draggedLeft);
+    assert.ok((await area(page).boundingBox()).width < centerWidth - 45);
+    await splitter.dblclick();
+    assert.equal(await paneValue(splitter), 272);
+    await stableSidebarWidth('左', 272);
+
+    // Exercise both responsive layouts regardless of the Windows display scale.
+    await page.setViewportSize({width: 1120, height: 800});
+    await primaryTab(page, 'PR 评审').click();
+    const right = page.getByRole('separator', {name: '调整右侧栏宽度'});
+    await right.waitFor({state: 'hidden'});
+    await button(page, '文件与评审').waitFor();
+    await page.setViewportSize({width: 1340, height: 800});
+    await right.waitFor();
+    const rightStart = await paneValue(right);
+    await stableSidebarWidth('右', rightStart);
+    const reviewWidth = (await area(page).boundingBox()).width;
+    await dragSeparator(page, right, -42, 0);
+    assert.ok(await paneValue(right) >= rightStart + 40, 'Right pane did not follow the drag');
+    await stableSidebarWidth('右', await paneValue(right));
+    assert.ok((await area(page).boundingBox()).width < reviewWidth - 39);
+    await right.press('ArrowRight');
+    assert.ok(await paneValue(right) < rightStart + 40);
+    await right.dblclick();
+    assert.equal(await paneValue(right), 332);
+    await dragSeparator(page, right, -30, 0);
+    const savedRight = await paneValue(right);
+    assert.ok(savedRight >= 360);
+    await page.waitForFunction((width) => JSON.parse(localStorage.getItem('ai-council-pane-widths-v1')).right === width, savedRight);
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await primaryTab(page, 'PR 评审').click();
+    await right.waitFor();
+    assert.equal(await paneValue(right), savedRight);
+    await stableSidebarWidth('右', savedRight);
+    await capture(page, '03d-review-width');
+    await right.dblclick();
+    report.checks.push('Left and right sidebar pointer resizing, keyboard direction and reset');
+    report.checks.push('Responsive review sidebar and saved width after reload');
+
+    await primaryTab(page, '议事工作台').click();
+    const composer = composerSeparator(page);
+    await composer.waitFor();
+    assert.equal(await composer.getAttribute('aria-orientation'), 'horizontal');
+    const initialHeight = (await editor(page).boundingBox()).height;
+    await dragSeparator(page, composer, 0, -110);
+    const tallHeight = (await editor(page).boundingBox()).height;
+    assert.ok(tallHeight > initialHeight + 80, 'Composer editor did not grow');
+    await composer.press('ArrowDown');
+    const chosenHeight = (await editor(page).boundingBox()).height;
+    assert.ok(chosenHeight < tallHeight - 7);
+    await capture(page, '03b-composer-height');
+    await button(page, 'DeepSeek 私聊').click();
+    await button(page, 'Back to council channel').waitFor();
+    assert.ok(Math.abs((await editor(page).boundingBox()).height - chosenHeight) <= 1);
+    await button(page, 'Back to council channel').click();
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await composer.waitFor();
+    assert.ok(Math.abs((await editor(page).boundingBox()).height - chosenHeight) <= 1);
+    await composer.dblclick();
+    assert.ok(Math.abs((await editor(page).boundingBox()).height - initialHeight) <= 1);
+    report.checks.push('Composer height by drag and keyboard, shared in private chat, restored after reload and reset');
+
+    await primaryTab(page, 'AI 沙盒').click();
+    const terminal = terminalSeparator(page);
+    const terminalInput = page.getByPlaceholder(/Type a sandbox command/);
+    await terminal.waitFor();
+    const terminalStart = await paneValue(terminal);
+    const startPosition = (await terminal.boundingBox()).y;
+    await dragSeparator(page, terminal, 0, -54);
+    const terminalHeight = await paneValue(terminal);
+    assert.ok(terminalHeight >= terminalStart + 50);
+    assert.ok((await terminal.boundingBox()).y < startPosition - 49);
+    await terminal.press('ArrowDown');
+    const reducedHeight = await paneValue(terminal);
+    assert.ok(reducedHeight < terminalHeight - 7);
+    await button(page, 'Collapse terminal drawer').click();
+    await terminal.waitFor({state: 'hidden'});
+    await page.getByRole('button', {name: /展开终端/}).click();
+    assert.equal(await paneValue(terminal), reducedHeight);
+    await primaryTab(page, '议事工作台').click();
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await primaryTab(page, 'AI 沙盒').click();
+    await terminal.waitFor();
+    assert.equal(await paneValue(terminal), reducedHeight);
+    await terminalInput.waitFor();
+    await capture(page, '03c-terminal-height');
+    await terminal.dblclick();
+    assert.equal(await paneValue(terminal), terminalStart);
+    await primaryTab(page, '议事工作台').click();
+    report.checks.push('Terminal height by drag and keyboard, restored after collapse and reload, and reset');
+  });
+  await runWindow('restart', async (page) => {
+    await checkSession(page, alpha, true);
+    await capture(page, '04-restarted');
+    await entry(page, beta).click();
+    await checkSession(page, beta, false);
+    report.checks.push('Fresh WebView after app restart restored active session, history, usage and stage');
+    const tabs = page.getByRole('navigation', { name: 'Primary workspace navigation' }).getByRole('tab');
+    const names = ['议事工作台', 'PR 评审', 'AI 沙盒', '执行甘特图', '内置浏览器'];
+    assert.deepEqual(await tabs.allInnerTexts(), names);
+    for (const i of [1, 2, 3, 4, 0]) {
+      await tabs.nth(i).click();
+      await page.getByRole('tab', { name: names[i], exact: true, selected: true }).waitFor();
+      if (i === 1) await page.getByRole('heading', { name: '暂无待审查的变更' }).waitFor();
+    }
+    report.checks.push('Five desktop tabs and empty review view');
+    await button(page, '管理').click();
+    await button(page, '模型网关').click();
+    await page.getByLabel('OpenAI 兼容网关地址').fill('http://127.0.0.1:' + servicePort + '/v1');
+    await button(page, '保存网关').click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await button(page, '继续 · 提案').click();
+    try {
+      await area(page).getByText(partial, { exact: true }).first().waitFor({ timeout: 6000 });
+      await capture(page, '05-streaming');
+      report.checks.push('Initial SSE chunk rendered before the server sent the second chunk');
+    } finally {
+      release.resolve();
+    }
+    await button(page, '继续 · 质询').waitFor();
+    await area(page).getByText('Live API', { exact: true }).waitFor();
+    const main = await area(page).innerText();
+    assert.ok(main.includes(partial + final), 'Final SSE output missing');
+    assert.match(main, /37\s*\/\s*10000 tokens/);
+    assert.deepEqual(report.requests, [{ model: 'deepseek-chat', stream: true, includesAlpha: false, includesBeta: true }]);
+    await capture(page, '06-stream-complete');
+    report.checks.push('Loopback response, Live API label, token count and session-scoped HTTP context');
+    await button(page, '继续 · 质询').click();
+    await area(page).getByText('API Error', { exact: true }).first().waitFor();
+    await button(page, '重试席位').waitFor();
+    await capture(page, '07-api-error');
+    assert.equal(report.requests.length, 2);
+    await entry(page, alpha).click();
+    await checkSession(page, alpha, true);
+    assert.doesNotMatch(await area(page).innerText(), /Live API|API Error/);
+    report.checks.push('HTTP 503 produced API Error and retry action without relabeling offline history');
+    await button(page, '打开设置').click();
+    await page.getByRole('button', { name: /AI 模型供应商/ }).first().click();
+    await button(page, '添加自定义供应商').click();
+    const form = page.locator('form').filter({ hasText: '供应商名称' });
+    await form.getByLabel('供应商名称').fill('Loopback V3');
+    await form.getByLabel('API Base URL').fill('http://127.0.0.1:' + servicePort + '/v1');
+    await form.locator('input[type=password]').fill('fixture-only-v3');
+    await button(form, '获取可用模型').click();
+    await form.getByText(/已获取可用模型/).waitFor();
+    await button(form, '保存并接入工作区').click();
+    await page.getByText('Loopback V3', { exact: true }).first().waitFor();
+    await button(page, '关闭设置').click();
+    await page.reload({waitUntil:'domcontentloaded'});
+    await entry(page, alpha).waitFor();
+    assert.match(await area(page).innerText(), /Loopback V3/);
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('fixture-only-v3')), false);
+    await area(page).getByRole('button', {name: '提案', exact: true}).click();
+    await area(page).getByText('已保存到当前议题').waitFor();
+    await capture(page, '08-provider-checklist');
+    report.checks.push('Custom provider discovery, save and reload, no fixture key in localStorage, expandable reply checklist');
+    await button(page, '指派协办').click();
+    await button(page, '发送指派').click();
+    await area(page).getByText('API Error', {exact:true}).waitFor();
+    assert.equal(report.requests.length, 3);
+    assert.equal(report.requests[2].model, 'gpt-4.1');
+    assert.equal(report.requests[2].includesBeta, false);
+    assert.equal(report.requests[2].includesAlpha, true);
+    await button(page, '重试席位').click();
+    await area(page).getByText(/已记录缺席/).waitFor();
+    assert.equal(await button(page, '重试席位').count(), 0);
+    assert.equal(report.requests.length, 4);
+    report.checks.push('Delegation to the second role and single retry after an HTTP error');
+  });
+  assert.deepEqual(report.pageErrors, []);
+  assert.deepEqual(report.consoleErrors, []);
+  assert.deepEqual(report.cspViolations, []);
+  report.status = 'passed';
+} catch (error) {
+  report.error = error.stack || String(error);
+  process.exitCode = 1;
+} finally {
+  release.resolve();
+  server.close();
+  server.closeAllConnections();
+  const json = JSON.stringify(report, null, 2);
+  writeFileSync(resolve(evidence, 'result.json'), json + '\n');
+  console.log(json);
+}

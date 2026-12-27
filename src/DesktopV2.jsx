@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
@@ -6,18 +6,18 @@ import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { RightPanel } from "./components/RightPanel";
 import { DeliberationView } from "./components/DeliberationView";
-import { ReviewView } from "./components/ReviewView";
-import { SandboxView } from "./components/SandboxView";
-import { BrowserView } from "./components/BrowserView";
-import { WorktreeView } from "./components/WorktreeView";
+import { OpeningSplash } from "./components/OpeningSplash";
+import { I18nProvider, resolveUiLocale } from "./utils/i18n";
+import { useProviders } from "./useProviders";
+import { PaneSeparator, usePaneSizes } from "./components/PaneSeparator";
+import { toReplyPreview } from "./replyPreview.mjs";
 import { MagpieModal } from "./components/MagpieModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import { AgentDetailModal } from "./components/AgentDetailModal";
-import { CreateWorkspaceModal } from "./components/CreateWorkspaceModal";
+import { CreateUserWorkspaceModal } from "./components/CreateUserWorkspaceModal";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { AuthModal } from "./components/AuthModal";
-import { SettingsModal } from "./components/SettingsModal";
-import { CouncilBrandIcon, ModelBadgeIcon } from "./components/ModelIcons";
+import { CouncilBrandIcon } from "./components/ModelIcons";
 import { parseDiff } from "./diff.mjs";
 import {
   DEFAULT_GITHUB_SYNC,
@@ -26,11 +26,15 @@ import {
 } from "./utils/githubSync";
 import {
   ACCOUNT_STORAGE_KEY,
-  DEFAULT_PROVIDERS,
   DEFAULT_SETTINGS,
-  PROVIDERS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
 } from "./types/settings";
+const ReviewView = lazy(() => import("./components/ReviewView").then(m => ({ default: m.ReviewView })));
+const SandboxView = lazy(() => import("./components/SandboxView").then(m => ({ default: m.SandboxView })));
+const BrowserView = lazy(() => import("./components/BrowserView").then(m => ({ default: m.BrowserView })));
+const WorktreeView = lazy(() => import("./components/WorktreeView").then(m => ({ default: m.WorktreeView })));
+const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
+const loadingView = <div className="welcome" role="status">正在加载工作区…</div>;
 const phases = ["proposal", "review", "evaluation", "consensus"];
 const actions = {
   isolated: ["execute", "请求 AI 写入"],
@@ -67,6 +71,17 @@ const minutes = (value) =>
         minute: "2-digit",
       })
     : "";
+const sessionTimestamp = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+};
 const EMPTY_GITHUB = { ...DEFAULT_GITHUB_SYNC };
 const EMPTY_PULL_REQUEST = {
   id: "empty-pr",
@@ -86,8 +101,14 @@ const EMPTY_PULL_REQUEST = {
   diffs: [],
 };
 
+function useCollapsed(key) {
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(key) === "true");
+  useEffect(() => localStorage.setItem(key, JSON.stringify(collapsed)), [key, collapsed]);
+  return [collapsed, setCollapsed];
+}
+
 export default function Desktop() {
-  const [theme, toggle] = useState(localStorage.getItem("ai-council-theme-v1") || "dark"),
+  const [theme, toggle] = useState(() => ["light", '"light"'].includes(localStorage.getItem("ai-council-theme-v1")) ? "light" : "dark"),
     [drawer, showDrawer] = useState(false),
     [agentId, selectAgent] = useState("0"),
     [reply, quote] = useState(null),
@@ -104,11 +125,8 @@ export default function Desktop() {
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState("");
   const [text, setText] = useState("");
   const [modal, setModal] = useState("");
-  const [workspaceName, setWorkspaceName] = useState("");
-  const [workspacePath, setWorkspacePath] = useState("");
   const [isImport, setIsImport] = useState(false);
   const [gateway, setGateway] = useState({ Base: "", Key: "" });
   const [roleDraft, setRoleDraft] = useState(emptyRole);
@@ -117,13 +135,10 @@ export default function Desktop() {
   const [taskTitle, setTaskTitle] = useState("");
   const [selectedTask, setSelectedTask] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState("");
-  const [filter, setFilter] = useState("所有角色");
-  const [filterOpen, setFilterOpen] = useState(false);
   const [messageReactions, setMessageReactions] = useState({});
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useCollapsed("ai-council-sidebar-collapsed-v1");
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useCollapsed("ai-council-right-panel-collapsed-v1");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [createWorkspaceAgentId, setCreateWorkspaceAgentId] = useState(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState("login");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -142,14 +157,19 @@ export default function Desktop() {
       return DEFAULT_SETTINGS;
     }
   });
-  const [providers, setProviders] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PROVIDERS_STORAGE_KEY) || "null");
-      return Array.isArray(saved) ? saved : DEFAULT_PROVIDERS;
-    } catch {
-      return DEFAULT_PROVIDERS;
-    }
-  });
+  const [showIntro, setShowIntro] = useState(() => settings.playIntroOnLaunch && !settings.reduceMotion && !sessionStorage.getItem("ai-council-intro-shown-v1"));
+  const finishIntro = useCallback(() => {
+    sessionStorage.setItem("ai-council-intro-shown-v1", "1");
+    setShowIntro(false);
+  }, []);
+  const { sizes, resizePane, resizing, stopResizing } = usePaneSizes();
+  const [queue, setQueue] = useState([]);
+  const pending = useRef(false);
+  useEffect(() => {
+    document.documentElement.lang = resolveUiLocale(settings.replyLanguage);
+    document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
+    document.documentElement.dataset.reducedMotion = String(settings.reduceMotion);
+  }, [settings.replyLanguage, settings.reduceMotion]);
   const [githubConfig, setGithubConfig] = useState(() => {
     try {
       return { ...EMPTY_GITHUB, ...JSON.parse(localStorage.getItem("ai-council-github-sync-v1") || "{}") };
@@ -163,27 +183,31 @@ export default function Desktop() {
   const [githubError, setGithubError] = useState(null);
 
   const workspace = snapshot?.Spaces?.[snapshot?.Current] ?? null;
+  const activeSession =
+    workspace?.Sessions?.find(
+      (session) => session.ID === workspace?.ActiveSessionID,
+    ) ?? null;
+  const directRole = activeSession?.Direct ? activeSession.Seats[0] : null;
+  const pendingMention = useRef("");
   useEffect(() => {
     setMessageReactions({});
-  }, [workspace?.Issue]);
+    setSelectedTask("");
+    setSelectedReviewId("");
+    setText(pendingMention.current);
+    pendingMention.current = "";
+    quote(null);
+    pick("Magpie Quorum (4 Models)");
+    selectAgent(String(directRole ?? 0));
+  }, [workspace?.Path, activeSession?.ID, directRole]);
   const roles = workspace?.Roles ?? [];
   const tasks = (workspace?.Tasks ?? []).filter(
-    (task) => task.Issue === workspace?.Issue,
+    (task) => task.Issue === activeSession?.ID,
   );
-  const messages = workspace?.Messages ?? [];
+  const messages = activeSession?.Messages ?? [];
   const events = workspace?.Events ?? [];
-  const visibleMessages =
-    filter === "所有角色"
-      ? messages
-      : messages.filter((message) => message.Who === filter);
   const currentTask =
     tasks.find((task) => task.ID === selectedTask) ?? tasks.at(-1) ?? null;
-  const budget = workspace?.MaxTokens
-    ? Math.min(100, Math.round((workspace.Tokens / workspace.MaxTokens) * 100))
-    : 0;
-  const currentStage = Math.min(workspace?.Step ?? 0, 4);
-  const stageActor = (index) => roles[index]?.Name ?? `席位 ${index + 1}`;
-
+  const currentStage = Math.min(activeSession?.Step ?? 0, 4);
   const openSettings = (category = "commonly") => {
     setSettingsCategory(category);
     setSettingsOpen(true);
@@ -198,33 +222,6 @@ export default function Desktop() {
   const resetSettings = () => {
     setSettings(DEFAULT_SETTINGS);
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS));
-  };
-  const updateProvider = (id, patch) => {
-    setProviders((current) => {
-      const next = current.map((provider) =>
-        provider.id === id ? { ...provider, ...patch } : provider,
-      );
-      localStorage.setItem(PROVIDERS_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  };
-  const toggleProvider = (id, connected) => updateProvider(id, { connected });
-  const addProvider = (provider) => {
-    setProviders((current) => {
-      const next = [
-        ...current,
-        { ...provider, id: `custom-${Date.now()}`, connected: false, isCustom: true },
-      ];
-      localStorage.setItem(PROVIDERS_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  };
-  const removeProvider = (id) => {
-    setProviders((current) => {
-      const next = current.filter((provider) => provider.id !== id);
-      localStorage.setItem(PROVIDERS_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
   };
   const openAuth = (mode = "login") => {
     setAuthMode(mode);
@@ -321,43 +318,40 @@ export default function Desktop() {
   }, []);
 
   const call = async (Op, fields = {}, label = Op) => {
-    if (busy) return null;
+    if (pending.current) return null;
+    pending.current = true;
     setBusy(true);
     setBusyLabel(label);
     setError("");
-    setPreview("");
     setStream("");
     try {
       const response = await invoke("engine_request", {
-        request: { Op, ...fields },
+        request: { Op, ...fields, ...(["step", "again", "mention", "execute", "models", "provider-models"].includes(Op) ? {TimeoutSec: settings.requestTimeoutSec} : {}) },
       });
       if (response.State) setSnapshot(response.State);
-      if (response.Preview) setPreview(response.Preview);
       if (response.Error) setError(response.Error);
       return response;
     } catch (cause) {
       setError(cause?.message || String(cause));
       return null;
     } finally {
+      pending.current = false;
       setBusy(false);
       setBusyLabel("");
     }
   };
 
-  const createWorkspace = async (event) => {
-    event.preventDefault();
-    if (!workspaceName.trim() || !workspacePath.trim()) return;
+  const { providers, updateProvider, toggleProvider, addProvider, removeProvider, saveProvider, fetchProviderModels } = useProviders(workspace, call);
+  const createWorkspace = async ({name, rootPath, branch, description, accentHex}) => {
     const response = await call(
       isImport ? "import" : "create",
-      { Text: workspaceName.trim(), Path: workspacePath.trim() },
+      { Text: name, Path: rootPath, Branch: branch, Description: description, AccentHex: accentHex },
       isImport ? "导入工作区" : "创建工作区",
     );
-    if (response && !response.Error) {
-      setWorkspaceName("");
-      setWorkspacePath("");
-      setModal("");
-      setView("deliberation");
-    }
+    if (!response || response.Error) return false;
+    setModal("");
+    setView("deliberation");
+    return true;
   };
 
   const saveRole = async (event) => {
@@ -373,7 +367,10 @@ export default function Desktop() {
   const saveGateway = async (event) => {
     event.preventDefault();
     const response = await call("gateway", gateway, "保存模型网关");
-    if (response && !response.Error) setModal("");
+    if (response && !response.Error) {
+      setGateway({ Base: "", Key: "" });
+      setModal("");
+    }
   };
 
   const createTask = async (event) => {
@@ -416,6 +413,14 @@ export default function Desktop() {
     setModal("role");
   };
 
+  useEffect(() => {
+    if (busy || !queue.length || !workspace) return;
+    const next = queue.find((item) => item.session === activeSession?.ID && item.workspace === workspace.Path);
+    if (!next) return;
+    setQueue((items) => items.filter((item) => item !== next));
+    void submitPrompt(next);
+  }, [busy, queue, workspace, activeSession]);
+
   if (!snapshot)
     return (
       <div className="welcome">
@@ -429,13 +434,31 @@ export default function Desktop() {
       </div>
     );
   const w = workspace,
-    localEvents = events.filter((e) => e.Issue === w?.Issue);
+    localEvents = events.filter((e) => e.Issue === activeSession?.ID);
+  const sidebarSessions = (workspace?.Sessions ?? [])
+    .filter((session) => !session.Direct)
+    .sort((a, b) =>
+      (b.UpdatedAt || b.CreatedAt || "").localeCompare(
+        a.UpdatedAt || a.CreatedAt || "",
+      ),
+    )
+    .map((session) => ({
+      id: session.ID,
+      topic: session.Topic,
+      updatedAt: sessionTimestamp(session.UpdatedAt || session.CreatedAt),
+    }));
   const nav = (v, id) => {
     if (id != null) selectAgent(id);
     setView(v);
     showDrawer(false);
   };
   const mention = (handle) => {
+    if (activeSession?.Direct) {
+      if (busy) return;
+      pendingMention.current = handle + " ";
+      void backToCouncil();
+      return;
+    }
     setText((t) => `${t} ${handle} `.trimStart());
     nav("deliberation");
   };
@@ -457,18 +480,26 @@ export default function Desktop() {
   const channels = (snapshot.Spaces || []).map((space) => ({
     id: space.Path,
     name: space.Name,
-    topic: space.Topic || "输入议题或使用 @ 指定角色",
+    topic:
+      space.Sessions?.find((session) => !session.Direct && session.ID === space.ActiveSessionID)
+        ?.Topic || "输入议题或使用 @ 指定角色",
     activePhase,
     locked: busy,
+    isUserWorkspace: true,
+    workspaceId: space.Path,
   }));
+  const channel = activeSession?.Direct ? {
+    id: "dm-" + directRole, agentId: String(directRole), isDirect: true,
+    name: roles[directRole].Name, topic: activeSession.Topic, activePhase,
+  } : channels[snapshot.Current];
   const userWorkspaces = (snapshot.Spaces || []).map((space) => ({
     id: space.Path,
     name: space.Name,
-    description: space.Topic || "本地 Council 工作区",
+    description: space.Description || "本地 Council 工作区",
     rootPath: space.Path,
-    branch: "main",
+    branch: space.Branch || "—",
     primaryChannelId: space.Path,
-    accentHex: "#00C29F",
+    accentHex: space.AccentHex || "#00C29F",
     createdAt: space.CreatedAt || "",
   }));
   const reviewItems = tasks.map((t, i) => {
@@ -514,7 +545,10 @@ export default function Desktop() {
     allPullRequests.find((p) => p.id === currentTask?.ID) ||
     githubPrs[0];
   const safeActivePr = activePr ?? EMPTY_PULL_REQUEST;
+  const connected = (workspace?.Providers ?? []).filter((p) => p.connected);
   const agents = roles.map((r, i) => {
+    const exact = connected.find((p) => p.defaultModel === r.Model || p.availableModels?.includes(r.Model));
+    const provider = exact || connected.find((p) => !p.isCustom && p.modelKey.toLowerCase() === r.Name.toLowerCase());
     const list = tasks.filter(
         (t) => t.Name === r.Name && t.Status !== "discarded",
       ),
@@ -548,9 +582,10 @@ export default function Desktop() {
       name: r.Name,
       handle: "@" + r.Name.toLowerCase(),
       role: r.Duty,
-      model: r.Model,
-      provider: snapshot.Base ? "Gateway" : "离线演练",
-      magpieRoute: snapshot.Base || "离线演练",
+      model: provider && !exact ? provider.defaultModel : r.Model,
+      provider: provider?.name || (snapshot.Base ? "Gateway" : "离线演练"),
+      magpieRoute: provider?.apiBaseUrl || snapshot.Base || "离线演练",
+      accentHex: ["#4D6BFE", "#00C29F", "#FF8D28", "#BA88FF"][i % 4],
       enabledInWorkspace: r.Read,
       permission: r.Write ? "write-approved" : "read",
       avatarBgClass: colors[i % 4],
@@ -583,65 +618,88 @@ export default function Desktop() {
       task: t,
     })),
   );
+  const references = new Map(messages.map((m) => [m.At, {
+    id: m.At,
+    senderHandle: m.Who === "我" ? "You" : "@" + m.Who.toLowerCase(),
+    preview: m.Text.slice(0, 160),
+  }]));
   const displayMessages = messages
-    .filter((m) => m.Issue === w?.Issue)
     .map((m) => ({
       id: m.At,
-      channelId: w.Path,
+      replyTo: references.get(m.ReplyTo),
+      channelId: activeSession.ID,
       senderType: m.Who === "我" ? "human" : "agent",
       senderName: m.Who,
       senderHandle: m.Who === "我" ? "@Lead" : "@" + m.Who.toLowerCase(),
       model: m.Model,
+      readReceipt: m.Who === "我" ? "sent" : undefined,
       timestamp: minutes(m.At),
       phase: phases[stages.indexOf(m.Stage)] || "proposal",
-      content: m.Text,
+      ...toReplyPreview(m, settings.inlineCodeDiff),
+      liveMeta: m.Mode && m.Model ? { mode: m.Mode, modelUsed: m.Model } : undefined,
       reaction: messageReactions[m.At],
     }));
-  if (busy && stream)
+  const streaming = busy && ["step", "mention", "again"].includes(busyLabel);
+  const speaker = agents.find((a) => a.name === speaking);
+  if (streaming && stream)
     displayMessages.push({
       id: "stream",
+      channelId: activeSession.ID,
+      model: speaker?.model,
       senderType: "agent",
       senderName: speaking,
       senderHandle: "@" + speaking.toLowerCase(),
       phase: activePhase,
       content: stream,
       timestamp: "…",
+      liveStreaming: true,
     });
-  const send = async (value) => {
-    if (busy) return;
-    const first = value.match(/(?:^|\s)@([^\s，,：:]+)/)?.[1];
-    const target = first
-      ? enabled.find((a) => a.name.toLowerCase() === first.toLowerCase())
-      : enabled.find((a) => a.id === model);
-    if (first && !target) {
-      setError("该角色未启用或不存在");
-      setText(value);
+  const send = (value) => {
+    if (busy && !streaming) {
+      queueMicrotask(() => setText(value));
+      setError("请等待当前操作完成后再发送");
       return;
     }
-    const Text = reply
-      ? `引用 ${reply.senderHandle}「${reply.preview}」\n${value}`
-      : value;
-    const fresh = !w.Topic || w.Approved || w.Step >= 4;
-    if (target) {
-      speak(target.name);
-      const res = fresh
-        ? await call("start", {
-            Text,
-            Seats: [Number(target.id)],
-          })
-        : await call("mention", { Text, Role: Number(target.id) });
-      if (!res || res.Error) setText(value);
-    } else if (fresh) {
-      const res = await call("start", { Text });
-      if (!res || res.Error) setText(value);
-    } else {
-      const res = await call("chat", { Text });
-      if (!res || res.Error) setText(value);
-    }
+    const item = { value, model, reply, queued: busy, session: activeSession?.ID, workspace: w.Path };
     quote(null);
+    if (busy) setQueue((items) => [...items, item]);
+    else void submitPrompt(item);
   };
+  async function submitPrompt({ value, model, reply, queued }) {
+    if (queued && (activeSession.Approved || activeSession.Step >= 4)) {
+      setText((draft) => [draft, value].filter(Boolean).join("\n"));
+      setError("议事已经结束，排队内容已放回输入框");
+      return;
+    }
+    const first = value.match(/(?:^|\s)@([^\s，,：:]+)/)?.[1];
+    const skill = value.match(/^\/([^\s]+)/)?.[1];
+    const target = activeSession?.Direct
+      ? enabled.find((a) => a.id === String(directRole))
+      : first
+      ? enabled.find((a) => a.name.toLowerCase() === first.toLowerCase())
+      : enabled.find((a) => a.name === skill && roles[a.id].Skill) || enabled.find((a) => a.id === model);
+    if ((first || activeSession?.Direct) && !target) {
+      setError("该角色未启用或不存在");
+      quote(reply);
+      queueMicrotask(() => setText(value));
+      return;
+    }
+    const fresh =
+      !activeSession?.Topic || activeSession.Approved || activeSession.Step >= 4;
+    if (target) speak(target.name);
+    const fields = { Text: value, ReplyTo: reply?.id };
+    const res = fresh
+      ? await call("start", { Text: value, Seats: target ? [Number(target.id)] : undefined })
+      : target
+        ? await call("mention", { ...fields, Role: Number(target.id) })
+        : await call("chat", fields);
+    if (!res || res.Error) {
+      setText((draft) => [draft, value].filter(Boolean).join("\n"));
+      if (reply) quote(reply);
+    }
+  }
   const startTask = (id) => {
-    if (!w?.Approved) {
+    if (!activeSession?.Approved) {
       setError("请先完成议事并裁决方案");
       return;
     }
@@ -649,6 +707,7 @@ export default function Desktop() {
       setError("请选择有效的任务角色");
       return;
     }
+    setTaskTitle("");
     setTaskRole(Number(id));
     setModal("task");
   };
@@ -660,9 +719,15 @@ export default function Desktop() {
     setModal("detail");
   };
   const manage = () => setModal("magpie");
-  const direct = (id) => {
-    pick(id);
-    if (agents[id]) mention(agents[id].handle);
+  const direct = async (id) => {
+    if (busy || !agents[id]) return;
+    const response = await call("direct", { Role: Number(id) }, "打开私聊");
+    if (response && !response.Error) nav("deliberation", id);
+  };
+  const backToCouncil = async () => {
+    const response = await call("council", {}, "返回议事");
+    if (response && !response.Error) nav("deliberation");
+    else pendingMention.current = "";
   };
   const handleApprovalDecision = async (_messageId, decision) => {
     if (decision === "approved") {
@@ -691,12 +756,14 @@ export default function Desktop() {
       void act(task);
       return Number(task.PR) || 0;
     }
+    startTask(actor.id);
     return 0;
   };
   const act = async (t) => {
     if (!t) return startTask(actor.id);
     const op = actions[t.Status]?.[0];
     setSelectedTask(t.ID);
+    setSelectedReviewId(t.ID);
     if (!op || (["commit", "merge"].includes(op) && view !== "review")) {
       nav("review");
       return;
@@ -713,35 +780,18 @@ export default function Desktop() {
     setGateway({ Base: snapshot.Base || "", Key: "" });
     setModal("gateway");
   };
-  const workspaceControls = (
-    <select
-      className="min-w-0 truncate"
-      aria-label="工作区"
-      value={w?.Path || ""}
-      onChange={(e) => {
-        const v = e.target.value;
-        if (v === "new" || v === "import") openWorkspace(v === "import");
-        else switchWorkspace(v);
-      }}
-    >
-      {channels.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.name}
-        </option>
-      ))}
-      <option value="new">＋ 创建工作区</option>
-      <option value="import">导入 Git 仓库</option>
-    </select>
-  );
   const switchWorkspace = async (Path) => {
     if (busy) return;
+    if (Path === w?.Path && activeSession?.Direct) return backToCouncil();
     const response = await call("switch", { Path }, "切换工作区");
     if (!response || response.Error) return;
-    setText("");
-    pick("Magpie Quorum (4 Models)");
-    quote(null);
-    selectAgent("0");
-    setSelectedTask("");
+    nav("deliberation");
+  };
+  const switchSession = async (ID) => {
+    if (!ID || busy) return;
+    if (ID === activeSession?.ID) return nav("deliberation");
+    const response = await call("session-switch", { ID }, "切换议事会话");
+    if (!response || response.Error) return;
     nav("deliberation");
   };
   const right = (
@@ -761,8 +811,12 @@ export default function Desktop() {
       }}
       onSelectView={nav}
       onApplyRecommendation={applyRecommendation}
-      collapsed={rightPanelCollapsed}
-      onToggleCollapse={() => setRightPanelCollapsed((collapsed) => !collapsed)}
+      account={account}
+      density={settings.density}
+      expandedWidth={sizes.right}
+      isResizing={resizing === "right"}
+      collapsed={!drawer && rightPanelCollapsed}
+      onToggleCollapse={() => drawer ? showDrawer(false) : setRightPanelCollapsed((collapsed) => !collapsed)}
       collapsible
     />
   );
@@ -776,7 +830,9 @@ export default function Desktop() {
     </div>
   );
   return (
-    <div className="h-dvh flex flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--text-primary)]">
+    <I18nProvider locale={resolveUiLocale(settings.replyLanguage)}>
+    <div data-density={settings.density} className={`h-dvh flex flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--text-primary)] ${settings.tabularNums ? "tabular-nums" : ""}`}>
+      {showIntro && <OpeningSplash onFinish={finishIntro} />}
       <TopBar
         activeView={view}
         theme={theme}
@@ -795,7 +851,7 @@ export default function Desktop() {
           {error} ×
         </button>
       )}
-      {!w && view !== "design-spec" ? (
+      {!w ? (
         <div className="welcome">
           <CouncilBrandIcon className="size-12" />
           <h1 className="font-bold text-2xl">AI Council</h1>
@@ -816,42 +872,33 @@ export default function Desktop() {
           </div>
         </div>
       ) : view === "worktrees" ? (
-        <WorktreeView
-          nodes={tasks.map((item) => ({
-            id: item.ID,
-            label: item.Title,
-            branch: item.Branch,
-            parentId: null,
-            agentHandle: `@${item.Name.toLowerCase()}`,
-            model: item.Model,
-            gitOp: item.Status === "merged" ? "merge" : item.Status === "committed" ? "commit" : "branch",
-            additions: parseDiff(item.Diff).reduce((n, file) => n + file.additions, 0),
-            deletions: parseDiff(item.Diff).reduce((n, file) => n + file.deletions, 0),
-            timestamp: item.Output || item.Status,
-            status: item.Status === "merged" ? "merged" : item.Status === "review" ? "pending-approval" : "active",
-            prNumber: Number(item.PR) || undefined,
-            commitMessage: item.Title,
-          }))}
-          agents={agents}
-          onOpenSandbox={(id) => nav("sandbox", id)}
-          onNavigateReview={(number) => {
-            const item = reviewItems.find((candidate) => candidate.number === number);
-            if (item) setSelectedTask(item.id);
-            nav("review");
-          }}
-          onNavigateView={nav}
-          onInspectAgent={inspect}
-        />
+        <Suspense fallback={loadingView}>
+        <WorktreeView tasks={tasks} events={localEvents} agents={agents}
+          waitWasteThresholdSec={settings.waitWasteThresholdSec}
+          onOpenSandbox={(id) => nav("sandbox",id)} onInspectAgent={inspect}
+          onSelectTask={(item) => {
+          setSelectedTask(item.ID);
+          setSelectedReviewId(item.ID);
+          nav("review");
+        }} />
+        </Suspense>
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_340px]">
+        <div className="flex-1 min-h-0 flex p-1.5 gap-1.5 overflow-hidden">
           {w ? (
             <LeftSidebar
+              density={settings.density}
+              isResizing={resizing === "left"}
+              onImportWorkspace={() => openWorkspace(true)}
+              sessions={sidebarSessions}
+              activeSessionId={activeSession?.ID ?? ""}
+              onSelectSession={switchSession}
+              onCreateSession={() => setModal("summon")}
               userWorkspaces={userWorkspaces}
               activeWorkspaceId={w.Path}
               onSelectWorkspace={switchWorkspace}
               onOpenCreateUserWorkspace={() => openWorkspace(false)}
               channels={channels}
-              activeChannelId={w.Path}
+              activeChannelId={channel.id}
               onSelectChannel={switchWorkspace}
               agents={agents}
               activeAgentId={agentId}
@@ -864,54 +911,58 @@ export default function Desktop() {
               activeView={view}
               onSelectView={nav}
               onOpenMagpieModal={manage}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               theme={theme}
               onToggleTheme={flip}
               account={account}
-              connectedProviderCount={snapshot.Base ? 1 : 0}
-              totalProviderCount={snapshot.Models?.length || 0}
+              connectedProviderCount={connected.length + Number(Boolean(snapshot.Base))}
+              totalProviderCount={providers.length + Number(Boolean(snapshot.Base))}
               onOpenAuth={openAuth}
               onOpenSettings={openSettings}
               onSignOut={signOut}
               collapsed={sidebarCollapsed}
               onToggleCollapse={() => setSidebarCollapsed((collapsed) => !collapsed)}
               collapsible
-              expandedWidth={260}
+              expandedWidth={sizes.left}
             />
           ) : null}
-          <main className="min-w-0 min-h-0 overflow-hidden flex flex-col">
+          {w && !sidebarCollapsed && <PaneSeparator pane="left" size={sizes.left} resize={resizePane} onDragEnd={stopResizing} />}
+          <main className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col rounded-[24px] bg-[var(--surface-card)] border border-[var(--border-hairline)]">
             <div className="tools">
               {w && (
                 <>
                   <span>
-                    {snapshot.Base ? "Gateway" : "离线演练"} · {w.Calls}/
-                    {w.MaxCalls} · {w.Tokens}/{w.MaxTokens} tokens
+                    {connected.length ? connected.map((p) => p.name).join(" · ") : snapshot.Base ? "Gateway" : "离线演练"} · {activeSession?.Calls ?? 0}/
+                    {w.MaxCalls} ·{" "}
+                    {!activeSession ? `0/${w.MaxTokens}` : activeSession.UsageKnown
+                      ? `${activeSession.Tokens}/${w.MaxTokens}`
+                      : `未知/${w.MaxTokens}`} tokens
                   </span>
                   <button onClick={() => setModal("audit")}>审计</button>
                   <button onClick={() => setModal("settings")}>预算</button>
-                  {messages.at(-1)?.Failed &&
-                    messages.at(-1).Issue === w.Issue &&
-                    roles.some((r) => r.Name === messages.at(-1).Who) && (
+                  {messages.at(-1)?.Retryable &&
+                    messages.at(-1).Issue === activeSession?.ID &&
+                    roles.some((r) => r.Read && r.Name === messages.at(-1).Who) && (
                       <button
-                        onClick={() =>
-                          call("again", {
-                            Role: roles.findIndex(
-                              (r) => r.Name === messages.at(-1).Who,
-                            ),
-                          })
-                        }
+                        disabled={busy || activeSession.Calls >= w.MaxCalls || activeSession.Tokens >= w.MaxTokens}
+                        onClick={() => {
+                          speak(messages.at(-1).Who);
+                          call("again", { Role: messages.at(-1).RetryRole });
+                        }}
                       >
                         重试席位
                       </button>
                     )}
                   <button
-                    className="xl:hidden"
+                    className={view === "review" ? "xl:hidden" : ""}
                     onClick={() => showDrawer(true)}
                   >
-                    Shared & PRs
+                    文件与评审
                   </button>
                   {view === "deliberation" &&
-                    w.Topic &&
-                    (w.Approved ? (
+                    !activeSession?.Direct &&
+                    activeSession?.Topic &&
+                    (activeSession.Approved ? (
                       <button onClick={() => startTask(agentId)}>
                         ＋ 创建任务
                       </button>
@@ -920,8 +971,8 @@ export default function Desktop() {
                         disabled={busy}
                         onClick={() => {
                           speak(
-                            w.Seats?.length
-                              ? roles[w.Seats[currentStage % w.Seats.length]]
+                            activeSession.Seats?.length
+                              ? roles[activeSession.Seats[currentStage % activeSession.Seats.length]]
                                   ?.Name
                               : enabled[currentStage % enabled.length]?.name ||
                                   "Council",
@@ -933,7 +984,7 @@ export default function Desktop() {
                       </button>
                     ) : (
                       <button
-                        disabled={busy || !w.Decision}
+                        disabled={busy || !activeSession?.Decision}
                         onClick={() => call("approve")}
                       >
                         裁决通过
@@ -942,43 +993,74 @@ export default function Desktop() {
                 </>
               )}
             </div>
-            <div className="flex-1 min-h-0">
+            <div className={"flex-1 min-h-0 " + (resizing ? "select-none [&_iframe]:pointer-events-none" : "")}>
+              <Suspense fallback={loadingView}>
               {view === "deliberation" && (
                 <DeliberationView
-                  key={w.Issue}
-                  channel={channels[snapshot.Current]}
+                  key={activeSession?.ID ?? "empty-session"}
+                  channel={channel}
+                  activeWorkspace={userWorkspaces[snapshot.Current] ?? null}
+                  onOpenCreateUserWorkspace={() => openWorkspace(false)}
                   messages={displayMessages}
+                  account={account}
+                  density={settings.density}
+                  sendOnEnter={settings.sendOnEnter}
+                  inlineCodeDiff={settings.inlineCodeDiff}
+                  readReceipts={settings.readReceipts}
+                  streamImplicitSteps={settings.streamImplicitSteps}
+                  fontSize={settings.fontSize}
                   agents={agents}
                   skills={enabled
                     .filter((a) => roles[a.id].Skill)
                     .map((a) => ({
-                      command: a.handle,
+                      command: "/" + a.name,
                       title: a.name,
                       description: roles[a.id].Skill,
                       category: "Role",
                     }))}
                   composerDraft={text}
+                  composerHeight={sizes.composer}
+                  resizePane={resizePane}
+                  stopResizing={stopResizing}
                   onComposerDraftChange={setText}
                   selectedModel={model}
                   onSelectModel={pick}
-                  isStreaming={busy && Boolean(stream)}
-                  streamingStepIndex={Math.min(currentStage, 2)}
-                  queuedPrompts={[]}
+                  isStreaming={streaming}
+                  streamingAgentId={speaker?.id}
+                  streamingStepIndex={0}
+                  queuedPrompts={queue.filter((q) => q.session === activeSession?.ID && q.workspace === w.Path).map((q) => q.value)}
+                  onDelegateAgent={!activeSession?.Direct && currentStage < 4 && !activeSession?.Approved ? ({ fromHandle, targetAgentId, task }) => {
+                    const target = enabled.find((a) => a.id === targetAgentId);
+                    if (!target || busy) return;
+                    speak(target.name);
+                    void call("mention", { Role: Number(target.id), Text: `@${target.name} 请协助 ${fromHandle} · ${task}` });
+                  } : undefined}
                   replyingTo={reply}
-                  onSetReplyingTo={quote}
+                  onSetReplyingTo={(ref) => {
+                    if (ref && (currentStage >= 4 || activeSession?.Approved)) {
+                      setError("当前议事已结束，新议题不能引用其他会话的消息。");
+                      return;
+                    }
+                    quote(ref);
+                  }}
                   onToggleReaction={toggleReaction}
                   onSendMessage={send}
                   onApprovalDecision={handleApprovalDecision}
                   onNavigateView={nav}
                   onInspectAgent={inspect}
-                  onBackToCouncil={() => nav("deliberation")}
+                  onBackToCouncil={activeSession?.Direct ? backToCouncil : undefined}
                 />
               )}
               {view === "sandbox" &&
                 (actor ? (
                   <SandboxView
                     key={actor.id}
+                    terminalHeight={sizes.terminal}
+                    resizePane={resizePane}
+                    stopResizing={stopResizing}
                     busy={busy}
+                    actionLabel={!task ? "创建隔离任务" : ["review", "committed", "merged"].includes(task.Status) ? "查看评审" : actions[task.Status]?.[1]}
+                    terminalHistoryLimit={settings.terminalHistoryLimit}
                     agents={agents}
                     activeAgentId={actor.id}
                     onSelectAgent={selectAgent}
@@ -998,13 +1080,15 @@ export default function Desktop() {
                   <ReviewView
                     key={activePr?.id ?? "github-sync"}
                     pullRequest={activePr ?? null}
+                    actionLabel={activePr?.label}
                     theme={theme}
                     onApprovePr={() => {
                       if (activePr?.source === "github") {
                         setError("GitHub PR 的合并需要通过已授权的 gh 流程操作。");
                         return;
                       }
-                      if (currentTask) act(currentTask);
+                      const selected = tasks.find((t) => t.ID === activePr?.id);
+                      if (selected) act(selected);
                     }}
                     onApplyRecommendation={applyRecommendation}
                     onNavigateView={(v) => {
@@ -1046,15 +1130,17 @@ export default function Desktop() {
                 <BrowserView
                   agents={agents}
                   onSendToChat={(url, title) => {
-                    setText(`[${title}](${url})`);
+                    setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
                     nav("deliberation");
                   }}
                   onOpenSandbox={(id) => nav("sandbox", id)}
                 />
               )}
+              </Suspense>
             </div>
           </main>
-          <div className="hidden xl:block min-h-0 overflow-hidden">{right}</div>
+          {view === "review" && !rightPanelCollapsed && <PaneSeparator pane="right" size={sizes.right} resize={resizePane} onDragEnd={stopResizing} className="hidden xl:grid" />}
+          {view === "review" && <div className="hidden xl:block min-h-0 overflow-hidden shrink-0">{right}</div>}
         </div>
       )}
       {drawer && (
@@ -1062,7 +1148,7 @@ export default function Desktop() {
           className="fixed inset-0 bg-black/50 z-40 flex justify-end"
           onClick={() => showDrawer(false)}
         >
-          <div className="w-80 h-full">{right}</div>
+          <div className="h-full" onClick={(e) => e.stopPropagation()}>{right}</div>
         </div>
       )}
       {modal === "settings" && (
@@ -1117,7 +1203,7 @@ export default function Desktop() {
       {modal === "summon" && (
         <NewSessionModal
           isOpen
-          origin={w.Path}
+          leadOnly={settings.defaultQuorumMode === "lead-only"}
           agents={agents}
           onClose={() => setModal("")}
           onCreateSession={async ({ topic, selectedAgentIds }) => {
@@ -1169,54 +1255,13 @@ export default function Desktop() {
           </div>
         }
       />
-      {modal === "workspace" && (
-        <Modal
-          title={isImport ? "导入 Git 工作区" : "创建工作区"}
-          onClose={() => setModal("")}
-        >
-          <form onSubmit={createWorkspace} className="dialog-form">
-            <label>
-              工作区名称
-              <input
-                autoFocus
-                value={workspaceName}
-                onChange={(event) => setWorkspaceName(event.target.value)}
-                placeholder="例如：我的项目"
-              />
-            </label>
-            <label>
-              本机文件夹路径
-              <input
-                value={workspacePath}
-                onChange={(event) => setWorkspacePath(event.target.value)}
-                placeholder="例如：F:\projects\my-app"
-              />
-            </label>
-            <p>
-              {isImport
-                ? "需要选择已有 Git 仓库根目录。"
-                : "目标文件夹不存在时将由应用创建，并初始化独立 Git 仓库。"}
-            </p>
-            <div className="dialog-actions">
-              <button
-                type="button"
-                className="outline-button"
-                onClick={() => setModal("")}
-              >
-                取消
-              </button>
-              <button
-                className="approve-button"
-                disabled={
-                  busy || !workspaceName.trim() || !workspacePath.trim()
-                }
-              >
-                {isImport ? "导入仓库" : "创建工作区"}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
+      <CreateUserWorkspaceModal
+        isOpen={modal === "workspace"}
+        isImport={isImport}
+        busy={busy}
+        onCreateWorkspace={createWorkspace}
+        onClose={() => setModal("")}
+      />
       {modal === "role" && (
         <Modal
           title={
@@ -1319,7 +1364,7 @@ export default function Desktop() {
         </Modal>
       )}
       {modal === "gateway" && (
-        <Modal title="模型网关" onClose={() => setModal("")}>
+        <Modal title="模型网关" onClose={() => { setGateway({ Base: "", Key: "" }); setModal(""); }}>
           <form onSubmit={saveGateway} className="dialog-form">
             <label>
               OpenAI 兼容网关地址
@@ -1349,14 +1394,14 @@ export default function Desktop() {
                 }
               />
             </label>
-            <p>只允许 HTTPS 或本机 HTTP。留空地址使用离线演练。</p>
+            <p>只允许 HTTPS 或本机 HTTP。留空地址关闭默认网关。工作区已接入的供应商仍按模型匹配。</p>
             <div className="dialog-actions">
               <button
                 type="button"
                 className="outline-button"
                 onClick={() => call("models", {}, "获取模型列表")}
               >
-                刷新模型
+                刷新已保存网关的模型
               </button>
               <button className="approve-button" disabled={busy}>
                 保存网关
@@ -1438,7 +1483,10 @@ export default function Desktop() {
         leftSidebarCollapsed={sidebarCollapsed}
         rightPanelCollapsed={rightPanelCollapsed}
         userWorkspaces={userWorkspaces}
-        channels={channels}
+        channels={[...channels, ...enabled.map((agent) => ({
+          id: "dm-" + agent.id, isDirect: true, agentId: agent.id,
+          name: agent.handle, topic: agent.role, activePhase,
+        }))]}
         agents={agents}
         pullRequests={allPullRequests}
         skills={roles
@@ -1486,7 +1534,7 @@ export default function Desktop() {
         }}
         onOpenSummonModal={() => {
           setCommandPaletteOpen(false);
-          setModal("summon");
+          w ? setModal("summon") : openWorkspace(false);
         }}
         onOpenMagpieModal={() => {
           setCommandPaletteOpen(false);
@@ -1506,7 +1554,10 @@ export default function Desktop() {
         onClose={() => setAuthOpen(false)}
         onAuthenticated={authenticate}
       />
-      <SettingsModal
+      {settingsOpen && <Suspense fallback={null}><SettingsModal
+        key={workspace?.Path}
+        onSaveProvider={saveProvider}
+        onFetchProviderModels={fetchProviderModels}
         isOpen={settingsOpen}
         initialCategory={settingsCategory}
         onClose={() => setSettingsOpen(false)}
@@ -1523,9 +1574,10 @@ export default function Desktop() {
         account={account}
         onOpenAuth={openAuth}
         onSignOut={signOut}
-        onReplayIntro={() => setError("启动动画将在下次启动时显示")}
-      />
+        onReplayIntro={() => setShowIntro(true)}
+      /></Suspense>}
     </div>
+    </I18nProvider>
   );
 }
 function Modal({ title, onClose, children }) {
@@ -1550,82 +1602,6 @@ function Modal({ title, onClose, children }) {
         </div>
         {children}
       </section>
-    </div>
-  );
-}
-
-function Timeline({ tasks, events, select }) {
-  const [selected, choose] = useState(null),
-    current = tasks.find((t) => t.ID === selected) || tasks.at(-1);
-  const times = events.map((e) => Date.parse(e.At)),
-    start = times[0],
-    span = Math.max(1, times.at(-1) - start);
-  return (
-    <div className="flex flex-1 min-h-0 bg-[var(--surface-card)]">
-      <section className="flex-1 min-w-0 overflow-auto">
-        <div className="p-5 border-b border-[var(--border-hairline)]">
-          <h1 className="font-semibold">Multi-Agent Gantt</h1>
-          <p className="text-xs opacity-65">
-            {tasks.length} worktrees · {events.length} events
-          </p>
-        </div>
-        {tasks.map((t) => {
-          const points = events.filter(
-            (e) =>
-              e.Detail.includes(t.Branch) ||
-              e.Detail.startsWith(t.Name + " / ") ||
-              (t.Commit && e.Detail === t.Commit),
-          );
-          return (
-            <button
-              key={t.ID}
-              className="flex items-center w-full p-5 gap-4 text-left border-b border-[var(--border-hairline)] hover:bg-[var(--surface-panel)]"
-              onClick={() => choose(t.ID)}
-            >
-              <ModelBadgeIcon modelKey={t.Model} />
-              <span className="w-52 truncate text-sm">
-                {t.Name} · {t.Model}
-                <br />
-                <code className="text-xs opacity-60">{t.Branch}</code>
-              </span>
-              <span className="relative flex-1 h-9 border-x border-[var(--border-hairline)] bg-[var(--surface-panel)] rounded-md">
-                {points.map((e) => (
-                  <span
-                    key={e.Hash}
-                    title={e.At + " " + e.Action}
-                    className="absolute top-1 bottom-1 w-1.5 rounded-full bg-[var(--accent-teal)]"
-                    style={{
-                      left: `${((Date.parse(e.At) - start) / span) * 98}%`,
-                    }}
-                  />
-                ))}
-              </span>
-              <small>{t.Status}</small>
-            </button>
-          );
-        })}
-        {!tasks.length && (
-          <p className="welcome">
-            裁决方案并创建独立工作树后，在这里查看任务和操作时间。
-          </p>
-        )}
-      </section>
-      <aside className="w-80 shrink-0 p-5 overflow-auto border-l border-[var(--border-hairline)] bg-[var(--surface-panel)]">
-        <h2 className="font-semibold mb-4">
-          {current?.Title || "Council Timeline"}
-        </h2>
-        {current && (
-          <button className="approve-button" onClick={() => select(current)}>
-            查看评审
-          </button>
-        )}
-        {events.map((e) => (
-          <div key={e.Hash} className="my-4 text-xs break-all">
-            <time className="opacity-60">{minutes(e.At)}</time> · {e.Action}
-            <p className="mt-1 opacity-70">{e.Detail}</p>
-          </div>
-        ))}
-      </aside>
     </div>
   );
 }
