@@ -91,6 +91,9 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	metered := false
 	var toolSession *Session
 	if w := a.w(); route.base != "" && stage != "models" && stage != "执行" && route.role.Read && w != nil {
+		if summary := workspaceSummary(w, route.key); summary != "" {
+			req["Workspace"] = summary
+		}
 		if toolSession = w.ActiveSession(); toolSession != nil {
 			bridge, closeBridge, err := a.sandboxBridge(route.role, route.key, &toolState)
 			if err != nil {
@@ -98,7 +101,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			}
 			defer closeBridge()
 			req["Tools"], req["ToolBridge"] = true, bridge
-			req["RoundLimit"] = min(5, w.MaxCalls-toolSession.Calls+1)
+			req["RoundLimit"] = min(8, w.MaxCalls-toolSession.Calls+1)
 		}
 	}
 	data, e := json.Marshal(req)
