@@ -20,11 +20,7 @@ import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { AuthModal } from "./components/AuthModal";
 import { CouncilBrandIcon } from "./components/ModelIcons";
 import { parseDiff } from "./diff.mjs";
-import {
-  DEFAULT_GITHUB_SYNC,
-  fetchGitHubPullRequests,
-  validateRepoSlug,
-} from "./utils/githubSync";
+import { useGitHubReview } from "./useGitHubReview";
 import {
   ACCOUNT_STORAGE_KEY,
   DEFAULT_SETTINGS,
@@ -83,7 +79,6 @@ const sessionTimestamp = (value) => {
       })
     : "";
 };
-const EMPTY_GITHUB = { ...DEFAULT_GITHUB_SYNC };
 const EMPTY_PULL_REQUEST = {
   id: "empty-pr",
   number: 0,
@@ -184,17 +179,8 @@ export default function Desktop() {
     title: resolveUiLocale(settings.replyLanguage) === "en-US" ? "Action failed" : "操作未完成",
     body,
   });
-  const [githubConfig, setGithubConfig] = useState(() => {
-    try {
-      return { ...EMPTY_GITHUB, ...JSON.parse(localStorage.getItem("ai-council-github-sync-v1") || "{}") };
-    } catch {
-      return EMPTY_GITHUB;
-    }
-  });
-  const [githubPrs, setGithubPrs] = useState([]);
-  const [githubSyncing, setGithubSyncing] = useState(false);
-  const [githubLastSynced, setGithubLastSynced] = useState(null);
-  const [githubError, setGithubError] = useState(null);
+  const github = useGitHubReview(view === "review");
+  const githubPrs = github.items;
   const [browserRequest, setBrowserRequest] = useState(null);
 
   const workspace = snapshot?.Spaces?.[snapshot?.Current] ?? null;
@@ -251,39 +237,6 @@ export default function Desktop() {
     setAccount(null);
     localStorage.removeItem(ACCOUNT_STORAGE_KEY);
   };
-  const syncGitHub = async (repo = githubConfig.repo) => {
-    const slug = validateRepoSlug(repo);
-    if (!slug) {
-      setGithubError("仓库格式无效，请输入 owner/repo");
-      return;
-    }
-    setGithubSyncing(true);
-    setGithubError(null);
-    try {
-      const result = await fetchGitHubPullRequests(slug);
-      setGithubConfig((current) => {
-        const next = { ...current, repo: result.repo };
-        localStorage.setItem("ai-council-github-sync-v1", JSON.stringify(next));
-        return next;
-      });
-      setGithubPrs(result.items);
-      setGithubLastSynced(result.syncedAt);
-    } catch (cause) {
-      setGithubError(cause?.message || String(cause));
-    } finally {
-      setGithubSyncing(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!githubConfig.repo || !githubConfig.autoSync) return undefined;
-    const intervalMs = Math.max(10, Number(githubConfig.intervalSec) || 30) * 1000;
-    const timer = window.setInterval(() => {
-      void syncGitHub(githubConfig.repo);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [githubConfig.repo, githubConfig.autoSync, githubConfig.intervalSec]);
-
   useEffect(() => {
     let alive = true;
     let stopListening;
@@ -1168,33 +1121,22 @@ export default function Desktop() {
                         : undefined;
                       nav(v, currentAgentId);
                     }}
-                    githubConfig={githubConfig}
-                    githubSyncing={githubSyncing}
-                    githubLastSynced={githubLastSynced}
-                    githubError={githubError}
+                    githubAccount={github.account}
+                    githubAccountBusy={github.accountBusy}
+                    githubAccountError={github.accountError}
+                    githubDeviceCode={github.deviceCode}
+                    onGitHubLogin={github.login}
+                    onRefreshGitHubAccount={github.refreshAccount}
+                    onOpenGitHubAuthorization={github.openAuthorizationPage}
+                    githubConfig={github.config}
+                    githubSyncing={github.syncing}
+                    githubLastSynced={github.syncedAt}
+                    githubError={github.syncError}
                     githubPrCount={githubPrs.length}
-                    onConnectGitHubRepo={(repo) => {
-                      const slug = validateRepoSlug(repo);
-                      if (!slug) {
-                        setGithubError("仓库格式无效，请输入 owner/repo");
-                        return;
-                      }
-                      setGithubConfig((current) => ({ ...current, repo: slug }));
-                      syncGitHub(slug);
-                    }}
-                    onDisconnectGitHubRepo={() => {
-                      setGithubConfig(EMPTY_GITHUB);
-                      setGithubPrs([]);
-                      setGithubLastSynced(null);
-                      setGithubError(null);
-                      localStorage.removeItem("ai-council-github-sync-v1");
-                    }}
-                    onToggleGitHubAutoSync={(enabled) => {
-                      const next = { ...githubConfig, autoSync: enabled };
-                      setGithubConfig(next);
-                      localStorage.setItem("ai-council-github-sync-v1", JSON.stringify(next));
-                    }}
-                    onManualGitHubSync={() => syncGitHub()}
+                    onConnectGitHubRepo={github.connect}
+                    onDisconnectGitHubRepo={github.disconnect}
+                    onToggleGitHubAutoSync={github.setAutoSync}
+                    onManualGitHubSync={github.sync}
                   />
               )}
               {(browserOpened || view === "browser") && (
@@ -1259,7 +1201,7 @@ export default function Desktop() {
                   type="number"
                   min={minVal}
                   max={maxVal}
-                  defaultValue={k === "MaxRetries" ? (w.MaxRetries ?? 2) : w[k]}
+                  defaultValue={k === "MaxRetries" ? (w.MaxRetries ?? 1) : w[k]}
                 />
               </label>
             ))}

@@ -65,7 +65,7 @@ func (a *App) create(q Request) error {
 		Name: q.Text, Path: p, Branch: strings.TrimSpace(branch),
 		Description: strings.TrimSpace(q.Description), AccentHex: q.AccentHex,
 		Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 12, MaxTokens: 10000,
-		MaxRetries: 2, AutoRetry: true,
+		MaxRetries: 1,
 		Exclude: ".env,.env.*,**/*secret*,**/*credential*,**/*token*",
 	}
 	a.Spaces = append(a.Spaces, w)

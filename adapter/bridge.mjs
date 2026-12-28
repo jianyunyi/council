@@ -87,7 +87,7 @@ async function* packets(response) {
   if (pending) yield pending;
 }
 
-async function readReply(response, dialect, send) {
+async function readReply(response, dialect, send, secret) {
   let text = '',
     finished = false,
     total = 0,
@@ -104,7 +104,7 @@ async function readReply(response, dialect, send) {
   }
   const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
   function chunk(event) {
-    if (event.error || event.type === 'error') throw Error('网关返回错误');
+    checkUpstreamError(event, secret);
     const usage = event.usage ?? event.message?.usage;
     let delta;
     if (dialect === 'anthropic') {
@@ -166,15 +166,31 @@ async function readReply(response, dialect, send) {
     chunk(event);
     if (dialect !== 'ollama' || event.done !== false) finished = true;
   } else {
+    let eventType = '';
     for await (const part of packets(response)) {
       const line = part.trim();
+      if (!line) eventType = '';
+      if (line.startsWith('event:')) {
+        eventType = line.slice(6).trim();
+        continue;
+      }
       if (!line.startsWith('data:') && !line.startsWith('{')) continue;
       const data = line.startsWith('data:') ? line.slice(5).trim() : line;
       if (data === '[DONE]') {
         finished = true;
         break;
       }
-      if (data) chunk(JSON.parse(data));
+      if (!data) continue;
+      if (eventType === 'error') {
+        let error;
+        try {
+          error = JSON.parse(data);
+        } catch {
+          error = data;
+        }
+        throw upstreamError(error, secret);
+      }
+      chunk(JSON.parse(data));
       if (finished && dialect !== 'openai') break;
     }
   }
@@ -189,33 +205,56 @@ function redactSecret(text, secret) {
   return text.split(secret).join('[REDACTED]');
 }
 
+function upstreamErrorDetail(payload, secret) {
+  const error = payload?.error;
+  const message = [error?.message, error?.detail, payload?.message, payload?.detail, error, payload]
+    .find((item) => typeof item === 'string' && item.trim());
+  const code = [error?.code, error?.type, payload?.code]
+    .find((item) => (typeof item === 'string' || typeof item === 'number') && /^[A-Za-z0-9_.-]{1,60}$/.test(item));
+  const detail = [code, message].filter((item) => item !== undefined).join(' · ');
+  return redactSecret(detail, secret)
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(/(\b(?:api[_ -]?key|authorization|(?:access[_ -]?|refresh[_ -]?)?token|password|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+class UpstreamError extends Error {}
+
+function upstreamError(payload, secret) {
+  const detail = upstreamErrorDetail(payload, secret);
+  return new UpstreamError(`网关返回错误${detail ? '：' + detail : ''}`);
+}
+
+function checkUpstreamError(payload, secret) {
+  const failedStatus = /^[45]\d\d$/.test(payload?.code) && typeof payload.message === 'string';
+  if (payload?.error || payload?.type === 'error' || failedStatus) throw upstreamError(payload, secret);
+}
+
 async function extractHttpErrorDetail(response, secret) {
   try {
-    const raw = (await response.text()).slice(0, 4096).trim();
-    if (!raw) return '';
-    let detail = raw;
-    try {
-      const parsed = JSON.parse(raw);
-      detail =
-        (typeof parsed?.error === 'string'
-          ? parsed.error
-          : parsed?.error?.message) ||
-        parsed?.message ||
-        parsed?.detail ||
-        raw;
-    } catch {
-      // keep raw snippet when not JSON
+    let raw = '';
+    for await (const part of response.body.pipeThrough(new TextDecoderStream())) {
+      raw += part;
+      if (raw.length > 65536) return '';
     }
-    const clean = redactSecret(String(detail).replace(/\s+/g, ' ').trim(), secret);
-    return clean.slice(0, 200);
+    try {
+      return upstreamErrorDetail(JSON.parse(raw), secret);
+    } catch {
+      const type = response.headers.get('content-type') ?? '';
+      if ((!type || type.toLowerCase().startsWith('text/plain')) && !/^\s*[<{\[]/.test(raw))
+        return upstreamErrorDetail(raw, secret);
+      return '';
+    }
   } catch {
     return '';
   }
 }
 
 function isTransientFailure(err, statusCode) {
-  if ([408, 429, 500, 502, 503, 504].includes(statusCode)) return true;
-  if (!err) return false;
+  if (statusCode) return [408, 429, 500, 502, 503, 504].includes(statusCode);
+  if (!err || err instanceof UpstreamError) return false;
   const msg = String(err.message || '');
   return (
     msg.includes('超时') ||
@@ -306,8 +345,12 @@ export async function respond(q, send = emit, executeTool) {
           const detail = await extractHttpErrorDetail(response, Key);
           throw Error(`模型网关 HTTP ${response.status}${detail ? '：' + detail : ''}`);
         }
-        if (models) return send({ Done: true, Text: JSON.stringify(modelIds(await response.json())) });
-        const reply = await readReply(response, dialect, forward);
+        if (models) {
+          const payload = await response.json();
+          checkUpstreamError(payload, Key);
+          return send({ Done: true, Text: JSON.stringify(modelIds(payload)) });
+        }
+        const reply = await readReply(response, dialect, forward, Key);
         usage += reply.usage;
         finalText += reply.text;
         if (q.Tools) forward({ ToolRound: true, Usage: reply.usage });

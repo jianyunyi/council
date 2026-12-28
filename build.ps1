@@ -6,6 +6,26 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
+$releaseDir = Join-Path $PSScriptRoot 'src-tauri\target\release'
+$releaseExe = Join-Path $releaseDir 'council.exe'
+
+function Test-CouncilGuiExecutable {
+    param([string]$ExecutablePath)
+
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($ExecutablePath))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $peOffset = $reader.ReadUInt32()
+        # PE signature, COFF header, then Subsystem in the optional header.
+        $reader.BaseStream.Position = $peOffset + 4 + 20 + 68
+        return $reader.ReadUInt16() -eq 2
+    } catch [System.IO.EndOfStreamException] {
+        return $false
+    } finally {
+        $reader.Dispose()
+    }
+}
+
 $binDirectory = Join-Path $PSScriptRoot 'src-tauri\bin'
 New-Item -ItemType Directory -Force -Path $binDirectory | Out-Null
 
@@ -27,34 +47,27 @@ if ($Mode -eq 'dev') {
     exit 0
 }
 
-if ($Mode -eq 'build') {
-    & npm run tauri -- build
-    if ($LASTEXITCODE -ne 0) { throw "Tauri build 失败，退出码 $LASTEXITCODE" }
-    exit 0
-}
-
-# Mode 'app': build release GUI binary if missing/outdated, launch detached, and exit PowerShell cleanly.
-$releaseDir = Join-Path $PSScriptRoot 'src-tauri\target\release'
-$releaseExe = Join-Path $releaseDir 'council.exe'
-$needBuild = -not (Test-Path -LiteralPath $releaseExe)
-
-if (-not $needBuild) {
+function Test-CouncilAppNeedsBuild {
+    if (-not (Test-Path -LiteralPath $releaseExe)) { return $true }
+    # Restored console builds may have a newer timestamp than the source checkout.
+    if (-not (Test-CouncilGuiExecutable -ExecutablePath $releaseExe)) { return $true }
     $exeTime = (Get-Item -LiteralPath $releaseExe).LastWriteTimeUtc
-    $watchPaths = @('src', 'engine', 'adapter', 'src-tauri\src', 'index.html', 'package.json', 'src-tauri\tauri.conf.json')
+    $watchPaths = @('src', 'engine', 'adapter', 'src-tauri\src', 'index.html', 'package.json', 'src-tauri\tauri.conf.json', 'src-tauri\Cargo.toml', 'src-tauri\Cargo.lock')
     foreach ($rel in $watchPaths) {
         $full = Join-Path $PSScriptRoot $rel
         if (-not (Test-Path -LiteralPath $full)) { continue }
         $newer = Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTimeUtc -gt $exeTime } |
             Select-Object -First 1
-        if ($newer) {
-            $needBuild = $true
-            break
-        }
+        if ($newer) { return $true }
     }
+    return $false
 }
 
-if ($needBuild) {
+if ($Mode -eq 'build') {
+    & npm run tauri -- build
+    if ($LASTEXITCODE -ne 0) { throw "Tauri build 失败，退出码 $LASTEXITCODE" }
+} elseif (Test-CouncilAppNeedsBuild) {
     & npm run tauri -- build --no-bundle
     if ($LASTEXITCODE -ne 0) { throw "Tauri app 构建失败，退出码 $LASTEXITCODE" }
 }
@@ -63,4 +76,9 @@ if (-not (Test-Path -LiteralPath $releaseExe)) {
     throw "未找到桌面程序可执行文件: $releaseExe"
 }
 
-Start-Process -FilePath $releaseExe -WorkingDirectory $releaseDir
+if (-not (Test-CouncilGuiExecutable -ExecutablePath $releaseExe)) {
+    throw 'Council 生产程序必须使用 Windows GUI 子系统，以免启动时弹出控制台。'
+}
+if ($Mode -eq 'app') {
+    Start-Process -FilePath $releaseExe -WorkingDirectory $releaseDir -WindowStyle Normal
+}

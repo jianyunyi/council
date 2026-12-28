@@ -12,6 +12,7 @@
 | 查询与申请沙盒 | 支持工具调用的模型可查询当前角色和会话的任务。请求运行须有裁决、运行权限和有效命令 | engine/sandbox_tools.go |
 | 执行测试 | 用户在“AI 沙盒”核对任务、分支和命令，点击“运行测试”。只有已写入的任务能执行，先运行再进入差异审查 | engine/worktree.go |
 | 提交、推送、建 PR、合并 | 每项单独授权。测试、查看差异和读取 PR 不授予这些权限 | [协作约定](../AGENTS.md) |
+| 只读同步 GitHub | PR 评审页使用本机 GitHub CLI 的当前账号。未登录时点击“登录 GitHub”，在系统浏览器的 GitHub 授权页输入一次性验证码。可选择最近仓库或输入 owner/repo。断开仓库仅停止同步，保留本机 gh 登录 | src-tauri/src/github.rs、src/useGitHubReview.js |
 | 浏览网页 | 仅允许 HTTP 和 HTTPS。临时网页视图拒绝下载和设备权限，桌面命令仅供主视图使用 | src-tauri/src/browser.rs、src-tauri/src/main.rs |
 
 ## 运行条件
