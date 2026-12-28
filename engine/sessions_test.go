@@ -417,3 +417,41 @@ func TestConfigurableMaxRetriesAndUpstreamErrorReason(t *testing.T) {
 		t.Fatal("expected retry beyond MaxRetries to be rejected")
 	}
 }
+
+func TestZeroBudgetMeansUnlimited(t *testing.T) {
+	app := open(t.TempDir())
+	defer app.db.Close()
+	w := &Workspace{
+		Roles:      append([]Role(nil), defaultRoles...),
+		MaxRounds:  3,
+		MaxCalls:   8,
+		MaxTokens:  5000,
+		MaxRetries: 1,
+	}
+	app.Spaces = []*Workspace{w}
+	if err := app.handle(Request{Op: "settings", MaxCalls: 0, MaxTokens: 0, MaxRounds: 0, Text: w.Exclude}); err != nil {
+		t.Fatalf("expected 0 budget settings to succeed: %v", err)
+	}
+	if err := app.handle(Request{Op: "settings", MaxCalls: 1, MaxTokens: 64, MaxRounds: 1}); err == nil {
+		t.Fatal("expected positive token budget < 128 to be rejected")
+	}
+	if err := app.handle(Request{Op: "start", Text: "unlimited budget"}); err != nil {
+		t.Fatal(err)
+	}
+	s := w.ActiveSession()
+	s.Calls = 100
+	s.Tokens = 999999
+	s.Round = 20
+	if err := app.handle(Request{Op: "step"}); err != nil {
+		t.Fatalf("expected unlimited budget to allow stepping: %v", err)
+	}
+	if len(s.Messages) < 2 || s.Messages[len(s.Messages)-1].Failed {
+		t.Fatalf("unexpected failed message under unlimited budget: %+v", s.Messages)
+	}
+	s.Approved = true
+	w.Roles[0].Write, w.Roles[0].Run = true, true
+	w.Tasks = []Task{{ID: "t0", Issue: s.ID, Name: w.Roles[0].Name, Dir: t.TempDir(), Status: "isolated"}}
+	if err := app.handle(Request{Op: "execute", ID: "t0"}); err != nil {
+		t.Fatalf("expected unlimited budget to allow task execution: %v", err)
+	}
+}

@@ -1,6 +1,6 @@
 {
   "productName": "Council",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "identifier": "dev.council.desktop",
   "build": {
     "beforeDevCommand": "npm run dev -- --host 127.0.0.1",

@@ -101,7 +101,11 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			}
 			defer closeBridge()
 			req["Tools"], req["ToolBridge"] = true, bridge
-			req["RoundLimit"] = min(8, w.MaxCalls-toolSession.Calls+1)
+			roundLimit := 8
+			if w.MaxCalls > 0 {
+				roundLimit = min(8, w.MaxCalls-toolSession.Calls+1)
+			}
+			req["RoundLimit"] = roundLimit
 		}
 	}
 	data, e := json.Marshal(req)
@@ -330,7 +334,7 @@ func (a *App) meeting(q Request) error {
 	if q.Op == "step" && (session.Approved || session.Step >= len(stages)) {
 		return errors.New("议事环节已结束")
 	}
-	if session.Calls >= w.MaxCalls || session.Round > w.MaxRounds || session.Tokens >= w.MaxTokens {
+	if (w.MaxCalls > 0 && session.Calls >= w.MaxCalls) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) || (w.MaxTokens > 0 && session.Tokens >= w.MaxTokens) {
 		if q.Op != "step" {
 			return errors.New("已达到议事预算上限")
 		}
@@ -438,7 +442,11 @@ func (a *App) meeting(q Request) error {
 	r := w.Roles[index]
 	route := a.route(r)
 	session.Calls++
-	answer, err := a.ask(route, stage, request, contextOf(w), min(10000, w.MaxTokens-session.Tokens), q.TimeoutSec)
+	tokenLimit := 10000
+	if w.MaxTokens > 0 {
+		tokenLimit = min(10000, w.MaxTokens-session.Tokens)
+	}
+	answer, err := a.ask(route, stage, request, contextOf(w), tokenLimit, q.TimeoutSec)
 	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated}
 	if route.base == "" {
 		message.Mode = "demo"

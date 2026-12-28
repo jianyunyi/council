@@ -109,7 +109,12 @@ fn main() {
             };
             let home = data_dir.join("engine");
             std::fs::create_dir_all(&home)?;
+            app.manage(browser::BrowserBridgeState::new());
+            let (browser_url, browser_token) = browser::start_browser_bridge(app.handle().clone())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let mut command = engine_command(app.handle(), &home)?;
+            command.env("COUNCIL_BROWSER_BRIDGE_URL", browser_url);
+            command.env("COUNCIL_BROWSER_BRIDGE_TOKEN", browser_token);
             #[cfg(windows)]
             {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

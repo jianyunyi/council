@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -34,6 +35,8 @@ type sandboxCall struct {
 var webFetchAllowTestHTTP = false
 var githubAPIBase = "https://api.github.com"
 var githubRawBase = "https://raw.githubusercontent.com"
+var browserBridgeURL = os.Getenv("COUNCIL_BROWSER_BRIDGE_URL")
+var browserBridgeToken = os.Getenv("COUNCIL_BROWSER_BRIDGE_TOKEN")
 
 var (
 	stripScriptStyleRe = regexp.MustCompile(`(?is)<(script|style|noscript|svg|head)\b[^>]*>.*?</(script|style|noscript|svg|head)>`)
@@ -293,6 +296,103 @@ func (a *App) sandboxTool(actor string, call sandboxCall) (map[string]any, error
 			return nil, err
 		}
 		a.save("模型读取公开网页", actor+" / "+host)
+		return res, nil
+	case "browser_navigate":
+		var args struct {
+			URL string `json:"url"`
+		}
+		if err := decodeSandboxArguments(call.Arguments, &args); err != nil {
+			return nil, err
+		}
+		parsed, err := validateAIBrowserURL(args.URL)
+		if err != nil {
+			return nil, err
+		}
+		res, err := callAIBrowserBridge(map[string]any{"action": "navigate", "url": parsed.String()})
+		if err != nil {
+			return nil, err
+		}
+		a.save("内置浏览器导航", actor+" / "+parsed.Host)
+		return res, nil
+	case "browser_snapshot":
+		if err := decodeSandboxArguments(call.Arguments, &struct{}{}); err != nil {
+			return nil, err
+		}
+		res, err := callAIBrowserBridge(map[string]any{"action": "snapshot"})
+		if err != nil {
+			return nil, err
+		}
+		a.save("内置浏览器快照", actor)
+		return res, nil
+	case "browser_click":
+		var args struct {
+			Ref      string `json:"ref"`
+			Selector string `json:"selector"`
+			Text     string `json:"text"`
+		}
+		if err := decodeSandboxArguments(call.Arguments, &args); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(args.Ref) == "" && strings.TrimSpace(args.Selector) == "" && strings.TrimSpace(args.Text) == "" {
+			return nil, errors.New("请提供 ref、selector 或 text")
+		}
+		res, err := callAIBrowserBridge(map[string]any{
+			"action":   "click",
+			"ref":      strings.TrimSpace(args.Ref),
+			"selector": strings.TrimSpace(args.Selector),
+			"text":     strings.TrimSpace(args.Text),
+		})
+		if err != nil {
+			return nil, err
+		}
+		a.save("内置浏览器点击", actor)
+		return res, nil
+	case "browser_type":
+		var args struct {
+			Ref      string `json:"ref"`
+			Selector string `json:"selector"`
+			Text     string `json:"text"`
+			Submit   bool   `json:"submit"`
+		}
+		if err := decodeSandboxArguments(call.Arguments, &args); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(args.Ref) == "" && strings.TrimSpace(args.Selector) == "" {
+			return nil, errors.New("请提供目标输入框的 ref 或 selector")
+		}
+		res, err := callAIBrowserBridge(map[string]any{
+			"action":   "type",
+			"ref":      strings.TrimSpace(args.Ref),
+			"selector": strings.TrimSpace(args.Selector),
+			"text":     args.Text,
+			"submit":   args.Submit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		a.save("内置浏览器输入", actor)
+		return res, nil
+	case "browser_scroll":
+		var args struct {
+			Direction string `json:"direction"`
+		}
+		if err := decodeSandboxArguments(call.Arguments, &args); err != nil {
+			return nil, err
+		}
+		dir := strings.ToLower(strings.TrimSpace(args.Direction))
+		if dir == "" {
+			dir = "down"
+		}
+		switch dir {
+		case "up", "down", "top", "bottom":
+		default:
+			return nil, errors.New("direction 须为 up / down / top / bottom")
+		}
+		res, err := callAIBrowserBridge(map[string]any{"action": "scroll", "direction": dir})
+		if err != nil {
+			return nil, err
+		}
+		a.save("内置浏览器滚动", actor+" / "+dir)
 		return res, nil
 	default:
 		return nil, errors.New("未授权的沙盒工具")
@@ -738,4 +838,67 @@ func extractReadableHTMLText(raw string) string {
 		}
 	}
 	return newlineCollapse.ReplaceAllString(strings.Join(out, "\n"), "\n\n")
+}
+
+func validateAIBrowserURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, errors.New("内置浏览器 URL 格式无效")
+	}
+	if u.User != nil {
+		return nil, errors.New("内置浏览器仅支持不含凭据的网页地址")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("内置浏览器仅支持 http / https 协议")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || host == "tauri.localhost" || host == "ipc.localhost" || host == "asset.localhost" {
+		return nil, errors.New("禁止通过内置浏览器访问受保护宿主地址")
+	}
+	return u, nil
+}
+
+func callAIBrowserBridge(payload map[string]any) (map[string]any, error) {
+	bridgeURL := strings.TrimSpace(browserBridgeURL)
+	if bridgeURL == "" {
+		bridgeURL = strings.TrimSpace(os.Getenv("COUNCIL_BROWSER_BRIDGE_URL"))
+	}
+	bridgeToken := strings.TrimSpace(browserBridgeToken)
+	if bridgeToken == "" {
+		bridgeToken = strings.TrimSpace(os.Getenv("COUNCIL_BROWSER_BRIDGE_TOKEN"))
+	}
+	if bridgeURL == "" || bridgeToken == "" {
+		return nil, errors.New("内置浏览器交互桥接仅在 Council 桌面应用中可用")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, bridgeURL, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bridgeToken)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("内置浏览器桥接调用失败：%w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("内置浏览器返回 HTTP %d", resp.StatusCode)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, errors.New("内置浏览器返回数据格式无效")
+	}
+	if errMsg, ok := result["error"].(string); ok && errMsg != "" {
+		return nil, errors.New(errMsg)
+	}
+	return result, nil
 }

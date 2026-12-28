@@ -368,13 +368,15 @@ dependencies = [
 
 [[package]]
 name = "council"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

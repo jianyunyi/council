@@ -18,6 +18,7 @@ import { AgentDetailModal } from "./components/AgentDetailModal";
 import { CreateUserWorkspaceModal } from "./components/CreateUserWorkspaceModal";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { AuthModal } from "./components/AuthModal";
+import { AuditSummaryPanel } from "./components/AuditSummaryPanel";
 import { CouncilBrandIcon } from "./components/ModelIcons";
 import { parseDiff } from "./diff.mjs";
 import { useGitHubReview } from "./useGitHubReview";
@@ -123,6 +124,8 @@ export default function Desktop() {
   };
   const [view, setView] = useState("deliberation");
   const [browserOpened, setBrowserOpened] = useState(false);
+  const [aiBrowserSteps, setAiBrowserSteps] = useState([]);
+  const [aiBrowserActive, setAiBrowserActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
@@ -240,12 +243,30 @@ export default function Desktop() {
   useEffect(() => {
     let alive = true;
     let stopListening;
+    let stopBrowserListening;
     (async () => {
       try {
         if (!window.__TAURI_INTERNALS__) throw Error("请使用桌面应用");
         stopListening = await listen("engine-delta", (event) => {
           if (alive)
             setStream((current) => current + (event.payload?.text ?? ""));
+        }, { target: { kind: "Webview", label: "main" } });
+        stopBrowserListening = await listen("browser-ai-event", ({ payload }) => {
+          if (!alive || !payload) return;
+          setBrowserOpened(true);
+          setAiBrowserActive(true);
+          setAiBrowserSteps((prev) => [
+            ...prev.slice(-19),
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              label: payload.label || "browser-ai",
+              action: payload.action || "",
+              detail: payload.detail || payload.action || "",
+              url: payload.url || "",
+              title: payload.title || "",
+              at: new Date().toLocaleTimeString(),
+            },
+          ]);
         }, { target: { kind: "Webview", label: "main" } });
         const response = await invoke("engine_request", {
           request: { Op: "state" },
@@ -266,6 +287,7 @@ export default function Desktop() {
     return () => {
       alive = false;
       stopListening?.();
+      stopBrowserListening?.();
     };
   }, []);
 
@@ -844,6 +866,10 @@ export default function Desktop() {
             <Suspense fallback={loadingView}>
               <BrowserView
                 agents={[]}
+                openUrlRequest={browserRequest}
+                aiBrowserActive={aiBrowserActive}
+                aiBrowserSteps={aiBrowserSteps}
+                onTakeoverAiBrowser={() => setAiBrowserActive(false)}
                 covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
                 onSendToChat={(url, title) => {
                   setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
@@ -938,10 +964,10 @@ export default function Desktop() {
                 <>
                   <span>
                     {connected.length ? connected.map((p) => p.name).join(" · ") : snapshot.Base ? "Gateway" : "离线演练"} · {activeSession?.Calls ?? 0}/
-                    {w.MaxCalls} ·{" "}
-                    {!activeSession ? `0/${w.MaxTokens}` : activeSession.UsageKnown
-                      ? `${activeSession.Tokens}/${w.MaxTokens}`
-                      : `未知/${w.MaxTokens}`} tokens
+                    {w.MaxCalls === 0 ? "∞" : w.MaxCalls} ·{" "}
+                    {!activeSession ? `0/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}` : activeSession.UsageKnown
+                      ? `${activeSession.Tokens}/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`
+                      : `未知/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`} tokens
                   </span>
                   <button onClick={() => setModal("audit")}>审计</button>
                   <button onClick={() => setModal("settings")}>预算</button>
@@ -949,7 +975,7 @@ export default function Desktop() {
                     messages.at(-1).Issue === activeSession?.ID &&
                     roles.some((r) => r.Read && r.Name === messages.at(-1).Who) && (
                       <button
-                        disabled={busy || activeSession.Calls >= w.MaxCalls || activeSession.Tokens >= w.MaxTokens}
+                        disabled={busy || (w.MaxCalls > 0 && activeSession.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && activeSession.Tokens >= w.MaxTokens)}
                         onClick={() => {
                           speak(messages.at(-1).Who);
                           call("again", { Role: messages.at(-1).RetryRole });
@@ -1052,8 +1078,8 @@ export default function Desktop() {
                     messages.at(-1)?.Retryable &&
                     messages.at(-1).Issue === activeSession?.ID &&
                     !busy &&
-                    activeSession.Calls < w.MaxCalls &&
-                    activeSession.Tokens < w.MaxTokens &&
+                    (w.MaxCalls === 0 || activeSession.Calls < w.MaxCalls) &&
+                    (w.MaxTokens === 0 || activeSession.Tokens < w.MaxTokens) &&
                     roles.some((r) => r.Read && r.Name === messages.at(-1).Who)
                       ? () => {
                           speak(messages.at(-1).Who);
@@ -1144,6 +1170,9 @@ export default function Desktop() {
                   <BrowserView
                     agents={agents}
                     openUrlRequest={browserRequest}
+                    aiBrowserActive={aiBrowserActive}
+                    aiBrowserSteps={aiBrowserSteps}
+                    onTakeoverAiBrowser={() => setAiBrowserActive(false)}
                     covered={view !== "browser" || Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
                     onSendToChat={(url, title) => {
                       setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
@@ -1188,9 +1217,9 @@ export default function Desktop() {
             }}
           >
             {[
-              ["MaxCalls", "请求数", 1, undefined],
-              ["MaxTokens", "Token 上限", 128, undefined],
-              ["MaxRounds", "轮次", 1, undefined],
+              ["MaxCalls", "请求数（0 表示无限制）", 0, undefined],
+              ["MaxTokens", "Token 上限（0 表示无限制，自定义需 ≥ 128）", 0, undefined],
+              ["MaxRounds", "轮次（0 表示无限制）", 0, undefined],
               ["MaxRetries", "最大重试次数", 0, 5],
             ].map(([k, label, minVal, maxVal]) => (
               <label key={k}>
@@ -1219,15 +1248,15 @@ export default function Desktop() {
       )}
       {modal === "audit" && (
         <Modal title="工作区审计" onClose={() => setModal("")}>
-          {[...events].reverse().map((e) => (
-            <p className="break-all mb-3 text-xs" key={e.Hash}>
-              {e.At} · {e.Action}
-              <br />
-              {e.Detail}
-              <br />
-              {e.Hash}
-            </p>
-          ))}
+          <AuditSummaryPanel
+            workspaceName={w.Name}
+            sessions={w.Sessions ?? []}
+            tasks={tasks}
+            events={events}
+            maxCalls={w.MaxCalls}
+            maxTokens={w.MaxTokens}
+            maxRounds={w.MaxRounds}
+          />
         </Modal>
       )}
       {modal === "summon" && (

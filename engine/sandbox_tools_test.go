@@ -33,7 +33,7 @@ func TestSandboxModelRoundTripAfterApproval(t *testing.T) {
 			Tools    []struct{ Function struct{ Name string } }
 			Messages []struct{ Role, Content string }
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) != 6 || request.Tools[0].Function.Name != "sandbox_status" {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) != 11 || request.Tools[0].Function.Name != "sandbox_status" {
 			t.Errorf("unexpected gateway request: %+v (%v)", request, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -277,5 +277,76 @@ func TestWebFetchPublicSecurityAndGitHubRepoExtraction(t *testing.T) {
 	ghRes, ok := tryFetchGitHubRepo(newPublicWebClient(), uParsed.URL)
 	if !ok || ghRes["source"] != "github_repo" || ghRes["repo"] != "jianyunyi/council" || !strings.Contains(ghRes["readme"].(string), "Multi-agent workbench") {
 		t.Fatalf("unexpected GitHub repo fetch result: %+v (ok=%v)", ghRes, ok)
+	}
+}
+
+func TestAIBrowserToolsBridgeAndValidation(t *testing.T) {
+	app := directTestApp(t)
+	sendRequests(t, app, Request{Op: "start", Text: "Test built-in browser tools", Seats: []int{0}})
+
+	for _, bad := range []struct {
+		name, args string
+	}{
+		{"browser_navigate", `{"url":"file:///C:/Windows/System32"}`},
+		{"browser_navigate", `{"url":"https://user:pass@localhost:3000"}`},
+		{"browser_navigate", `{"url":"http://tauri.localhost/"}`},
+		{"browser_click", `{}`},
+		{"browser_type", `{"text":"hello"}`},
+		{"browser_scroll", `{"direction":"sideways"}`},
+	} {
+		if _, err := app.sandboxTool("DeepSeek", sandboxCall{bad.name, json.RawMessage(bad.args)}); err == nil {
+			t.Fatalf("expected %s(%s) to be rejected", bad.name, bad.args)
+		}
+	}
+
+	var calls []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-browser-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		calls = append(calls, req)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"url":      "http://127.0.0.1:3000/",
+			"title":    "Local Dev",
+			"text":     "Submit button ready",
+			"elements": []map[string]any{{"ref": "e1", "tag": "button", "label": "Submit"}},
+		})
+	}))
+	defer srv.Close()
+
+	oldURL, oldToken := browserBridgeURL, browserBridgeToken
+	browserBridgeURL, browserBridgeToken = srv.URL, "test-browser-token"
+	t.Cleanup(func() {
+		browserBridgeURL, browserBridgeToken = oldURL, oldToken
+	})
+
+	if _, err := app.sandboxTool("DeepSeek", sandboxCall{"browser_navigate", json.RawMessage(`{"url":"http://127.0.0.1:3000/"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.sandboxTool("DeepSeek", sandboxCall{"browser_snapshot", json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.sandboxTool("DeepSeek", sandboxCall{"browser_click", json.RawMessage(`{"ref":"e1"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.sandboxTool("DeepSeek", sandboxCall{"browser_type", json.RawMessage(`{"ref":"e2","text":"council","submit":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.sandboxTool("DeepSeek", sandboxCall{"browser_scroll", json.RawMessage(`{"direction":"down"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 5 || calls[0]["action"] != "navigate" || calls[1]["action"] != "snapshot" || calls[2]["action"] != "click" || calls[3]["action"] != "type" || calls[4]["action"] != "scroll" {
+		t.Fatalf("unexpected bridge call sequence: %+v", calls)
+	}
+	w := app.w()
+	if w.Events[len(w.Events)-1].Action != "内置浏览器滚动" {
+		t.Fatalf("missing audit log for browser tool: %+v", w.Events[len(w.Events)-1])
 	}
 }
