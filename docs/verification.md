@@ -2,7 +2,35 @@
 
 ## 本地修复包
 
-2026-12-27，本次包与散列见[交接记录](handoff.md)。Windows 回归使用同一安装包内解出的程序，隔离 SQLite 数据与 WebView2 用户目录。下列证据路径相对仓库根目录，位于 Git 忽略的本机工作目录。
+本次包与散列见[交接记录](handoff.md)。证据路径相对仓库根目录，位于 Git 忽略的本机工作目录。
+
+- `npm test` 通过 13 项 Node 测试和 Go 测试。`npm run desktop:build` 生成 Windows x64 NSIS 安装包。日志位于 `work/pr-desktop/`。
+- `node tests/desktop/verify.mjs work/pr-desktop/payload` 通过 27 项桌面检查。WebView2 加载本机禁止 iframe 嵌入的测试页面。桌面、手机、收起侧栏、平板和恢复桌面时，原生窗口四边与容器的偏差均小于一个物理像素。
+- 桌面证据见 `work/v3-desktop/run-8BQRCF/result.json`，页面错误、控制台错误与 CSP 违规均为零。模型用本机测试服务和离线适配器。本轮未验证跨显示器切换、真实模型网关或 Docker 成功执行。
+
+## 上一份浏览器边界修复包
+
+下列证据来自合入 `main` 改动之前的 `work/browser-fit/` 安装包。
+
+旧包在 Windows 125% 缩放、主 WebView 像素比 1.70 时复现网页遮挡侧栏和书签，见 work/browser-fit/before.log 和 before.png。修复后用 Wikipedia 实测，见同目录 after.log、desktop.png、mobile.png 和 collapsed.png。构建及解包记录见 build.log 和 extract.log。
+
+运行 node tests/desktop/verify.mjs work/browser-fit/payload，27 项通过。tests/desktop/browser-bounds.ps1 直接读取原生子窗口，桌面、手机、收起侧栏、平板、恢复桌面五种状态的四条边与容器相差均小于一个物理像素。见 work/v3-desktop/run-iEQD9q/result.json。未验证跨显示器切换。
+
+## 上一份界面修复包
+
+| 范围 | 结果和证据 |
+| --- | --- |
+| 方案 | 最初 README 和日志也被收录，见 work/desktop-polish/before-documents.log。现已通过设计分类、真实 Git 新增与修改、排除忽略项及未变化文件、跨会话访问与合入路径测试。13 项 Node 测试与 Go 套件通过，见 work/desktop-polish/tests-final.log |
+| 生产构建 | Windows x64 NSIS 构建及解包成功。见 work/desktop-polish/build-final.log、extract-final.log、hash.txt |
+| 桌面程序 | 26 项通过，页面、控制台和 CSP 错误均为零。核对重播入口、引用回跳、AI 链接、堆叠通知、方案空态、正文与绝对路径。见 work/v3-desktop/run-btAkqt/result.json 及同目录 04b-toasts.png、09-document-preview.png。中间一轮在侧栏拖拽断言停止，见 work/desktop-polish/before-unchanged.log，最终完整重跑通过 |
+| 真实站点 | 在解包程序中点击 GitHub Docs、Tauri Docs、Wikipedia，地址与标题正确，GitHub Docs 跳转到中文页。见 work/v3-desktop/run-fPPSwI/result.json。未检查登录 |
+| 模拟与限制 | Edge 组件 4 项通过，见 work/windows-local-fixes/interaction-DcJaGG/result.json。模型使用本机 HTTP 服务和离线演练，Git 工作树及 WebView2 为真实运行。Docker 不可用，验证了错误日志和重试状态 |
+
+复验运行 npm test、npm run desktop:build，解包后执行 node tests/desktop/verify.mjs work/desktop-polish/final。真实外站使用本机脚本 work/desktop-polish/sites.mjs 和同一解包目录。
+
+## 上一份工作区修复包
+
+下列记录仅适用于 work/windows-local-fixes/workspace 下的旧包。
 
 | 范围 | 结果和证据 |
 | --- | --- |

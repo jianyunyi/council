@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
+import { OpeningSplash } from "./components/OpeningSplash";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
@@ -6,11 +7,11 @@ import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { RightPanel } from "./components/RightPanel";
 import { DeliberationView } from "./components/DeliberationView";
-import { OpeningSplash } from "./components/OpeningSplash";
 import { I18nProvider, resolveUiLocale } from "./utils/i18n";
 import { useProviders } from "./useProviders";
 import { PaneSeparator, usePaneSizes } from "./components/PaneSeparator";
 import { toReplyPreview } from "./replyPreview.mjs";
+import { ToastStack, useToastStack } from "./components/ToastStack";
 import { MagpieModal } from "./components/MagpieModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import { AgentDetailModal } from "./components/AgentDetailModal";
@@ -120,17 +121,17 @@ export default function Desktop() {
   }, [theme]);
   const flip = () => toggle(theme === "dark" ? "light" : "dark");
   const [snapshot, setSnapshot] = useState(null);
-  const [documentIndex, setDocumentIndex] = useState({});
+  const [documents, setDocuments] = useState([]);
   const acceptState = (response) => {
     setSnapshot(response.State);
-    setDocumentIndex({ database: response.Database, files: response.Documents ?? [] });
+    setDocuments(response.Documents ?? []);
   };
   const [view, setView] = useState("deliberation");
   const [browserOpened, setBrowserOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
-  const [error, setError] = useState("");
+  const [startupError, setStartupError] = useState("");
   const [text, setText] = useState("");
   const [modal, setModal] = useState("");
   const [isImport, setIsImport] = useState(false);
@@ -163,11 +164,7 @@ export default function Desktop() {
       return DEFAULT_SETTINGS;
     }
   });
-  const [showIntro, setShowIntro] = useState(() => settings.playIntroOnLaunch && !settings.reduceMotion && !sessionStorage.getItem("ai-council-intro-shown-v1"));
-  const finishIntro = useCallback(() => {
-    sessionStorage.setItem("ai-council-intro-shown-v1", "1");
-    setShowIntro(false);
-  }, []);
+  const { toasts, push: pushToast, dismiss: dismissToast } = useToastStack();
   const { sizes, resizePane, resizing, stopResizing } = usePaneSizes();
   const [queue, setQueue] = useState([]);
   const [sendingPrompt, setSendingPrompt] = useState(null);
@@ -177,6 +174,16 @@ export default function Desktop() {
     document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
     document.documentElement.dataset.reducedMotion = String(settings.reduceMotion);
   }, [settings.replyLanguage, settings.reduceMotion]);
+  const [showIntro, setShowIntro] = useState(() => settings.playIntroOnLaunch && !settings.reduceMotion && !sessionStorage.getItem("ai-council-intro-shown-v1"));
+  const finishIntro = useCallback(() => {
+    sessionStorage.setItem("ai-council-intro-shown-v1", "1");
+    setShowIntro(false);
+  }, []);
+  const notifyError = (body) => pushToast({
+    kind: "error",
+    title: resolveUiLocale(settings.replyLanguage) === "en-US" ? "Action failed" : "操作未完成",
+    body,
+  });
   const [githubConfig, setGithubConfig] = useState(() => {
     try {
       return { ...EMPTY_GITHUB, ...JSON.parse(localStorage.getItem("ai-council-github-sync-v1") || "{}") };
@@ -188,6 +195,7 @@ export default function Desktop() {
   const [githubSyncing, setGithubSyncing] = useState(false);
   const [githubLastSynced, setGithubLastSynced] = useState(null);
   const [githubError, setGithubError] = useState(null);
+  const [browserRequest, setBrowserRequest] = useState(null);
 
   const workspace = snapshot?.Spaces?.[snapshot?.Current] ?? null;
   const activeSession =
@@ -291,10 +299,13 @@ export default function Desktop() {
         });
         if (!alive) return;
         acceptState(response);
-        if (response.Error) setError(response.Error);
+        if (response.Error) {
+          if (response.State) notifyError(response.Error);
+          else setStartupError(response.Error);
+        }
       } catch (cause) {
         if (alive)
-          setError(
+          setStartupError(
             `桌面引擎连接失败。请从 Council 桌面入口启动。${cause?.message ? ` ${cause.message}` : ""}`,
           );
       }
@@ -329,17 +340,16 @@ export default function Desktop() {
     pending.current = true;
     setBusy(true);
     setBusyLabel(label);
-    setError("");
     setStream("");
     try {
       const response = await invoke("engine_request", {
         request: { Op, ...fields, ...(["step", "again", "mention", "execute", "models", "provider-models"].includes(Op) ? {TimeoutSec: settings.requestTimeoutSec} : {}) },
       });
       if (response.State) acceptState(response);
-      if (response.Error) setError(response.Error);
+      if (response.Error) notifyError(response.Error);
       return response;
     } catch (cause) {
-      setError(cause?.message || String(cause));
+      notifyError(cause?.message || String(cause));
       return null;
     } finally {
       setSendingPrompt(null);
@@ -385,11 +395,11 @@ export default function Desktop() {
     event.preventDefault();
     if (!taskTitle.trim()) return false;
     if (!roles[taskRole]?.Write) {
-      setError("所选角色尚未获准写入独立工作树");
+      notifyError("所选角色尚未获准写入独立工作树");
       return false;
     }
     if (!roles[taskRole]?.Run) {
-      setError("所选角色尚未获准运行隔离任务");
+      notifyError("所选角色尚未获准运行隔离任务");
       return false;
     }
     const response = await call(
@@ -433,8 +443,8 @@ export default function Desktop() {
     return (
       <div className="welcome">
         <CouncilBrandIcon className="size-10" />
-        <p>{error || "正在连接本地引擎…"}</p>
-        {error && (
+        <p>{startupError || "正在连接本地引擎…"}</p>
+        {startupError && (
           <button className="outline-button" onClick={() => window.location.reload()}>
             重试连接
           </button>
@@ -455,9 +465,12 @@ export default function Desktop() {
       topic: session.Topic,
       updatedAt: sessionTimestamp(session.UpdatedAt || session.CreatedAt),
     }));
-  const nav = (v, id) => {
+  const nav = (v, id, url) => {
     if (id != null) selectAgent(id);
-    if (v === "browser") setBrowserOpened(true);
+    if (v === "browser") {
+      setBrowserOpened(true);
+      if (url) setBrowserRequest((prev) => ({ url, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
     setView(v);
     showDrawer(false);
   };
@@ -475,7 +488,7 @@ export default function Desktop() {
     const index = Number(id);
     const role = roles[index];
     if (!role) {
-      setError("找不到要更新权限的角色");
+      notifyError("找不到要更新权限的角色");
       return;
     }
     const response = await call(
@@ -619,10 +632,6 @@ export default function Desktop() {
     task = actor?.task;
   const participants = activeSession?.Seats?.length
     ? enabled.filter((a) => activeSession.Seats.includes(Number(a.id))) : enabled;
-  const plans = activeSession?.Direct ? [] : messages.flatMap((m, index) => {
-    if (!m.Model || m.Failed || m.Delegated || messages[index - 1]?.Stage === "委派" || !["提案", "方案合并"].includes(m.Stage)) return [];
-    return [{ id: m.At, author: m.Who, stage: m.Stage, text: m.Text, demo: m.Mode === "demo", approved: m.Stage === "方案合并" && activeSession.Approved && m.Text === activeSession.Decision }];
-  });
   const shared = tasks.flatMap((t) =>
     (t.Files || []).map((path) => ({
       id: t.ID + path,
@@ -695,7 +704,7 @@ export default function Desktop() {
   const send = (value) => {
     if (pending.current && !streaming) {
       queueMicrotask(() => setText(value));
-      setError("请等待当前操作完成后再发送");
+      notifyError("请等待当前操作完成后再发送");
       return;
     }
     const item = { value, model, reply, queued: pending.current, session: activeSession?.ID, workspace: w.Path };
@@ -714,7 +723,7 @@ export default function Desktop() {
       ? candidates.find((a) => a.name.toLowerCase() === first.toLowerCase())
       : candidates.find((a) => a.name === skill && roles[a.id].Skill) || candidates.find((a) => a.id === model);
     if ((first || activeSession?.Direct) && !target) {
-      setError("该角色未加入当前会话，或没有读取权限");
+      notifyError("该角色未加入当前会话，或没有读取权限");
       quote(reply);
       queueMicrotask(() => setText(value));
       return;
@@ -734,11 +743,11 @@ export default function Desktop() {
   }
   const startTask = (id) => {
     if (!activeSession?.Approved) {
-      setError("请先完成议事并裁决方案");
+      notifyError("请先完成议事并裁决方案");
       return;
     }
     if (!roles[Number(id)]) {
-      setError("请选择有效的任务角色");
+      notifyError("请选择有效的任务角色");
       return;
     }
     setTaskTitle("");
@@ -783,7 +792,7 @@ export default function Desktop() {
     });
   };
   const applyRecommendation = () => {
-    setError("当前引擎没有自动应用评审建议的协议。请审查差异并通过已授权的任务流程操作。");
+    notifyError("当前引擎没有自动应用评审建议的协议。请审查差异并通过已授权的任务流程操作。");
   };
   const runSandboxTest = async () => {
     if (!task || !activeSession?.Approved || activeSession.Direct || task.Status !== "written" || !roles[Number(actor?.id)]?.Run) return "当前任务无法运行测试";
@@ -873,15 +882,9 @@ export default function Desktop() {
         }
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       />
-      {error && (
-        <button
-          role="alert"
-          className="fixed z-[100] left-1/2 -translate-x-1/2 top-16 max-w-xl break-all rounded-lg border bg-[var(--surface-card)] text-rose-500 p-3 text-sm shadow-xl"
-          onClick={() => setError("")}
-        >
-          {error} ×
-        </button>
-      )}
+      <div className="toast-viewport" aria-live="assertive">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </div>
       {!w && view === "browser" ? (
         <div className="flex-1 min-h-0 flex p-1.5 overflow-hidden">
           <main className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col rounded-[24px] bg-[var(--surface-card)] border border-[var(--border-hairline)]">
@@ -1051,15 +1054,12 @@ export default function Desktop() {
                   activeWorkspace={userWorkspaces[snapshot.Current] ?? null}
                   onOpenCreateUserWorkspace={() => openWorkspace(false)}
                   messages={displayMessages}
-                  plans={plans}
-                  documents={documentIndex.files}
+                  documents={documents}
                   onReadDocument={async (ID, Path) => {
                     const result = await call("document", { ID, Path }, "读取文档");
                     if (!result || result.Error) throw Error(result?.Error || "请在当前操作完成后重试");
                     return result.Preview;
                   }}
-                  database={documentIndex.database}
-                  sessionId={activeSession?.ID}
                   account={account}
                   density={settings.density}
                   sendOnEnter={settings.sendOnEnter}
@@ -1114,6 +1114,7 @@ export default function Desktop() {
                   onSendMessage={send}
                   onApprovalDecision={handleApprovalDecision}
                   onNavigateView={nav}
+                  onOpenBrowser={(url) => nav("browser", undefined, url)}
                   onInspectAgent={inspect}
                   onBackToCouncil={activeSession?.Direct ? backToCouncil : undefined}
                 />
@@ -1154,7 +1155,7 @@ export default function Desktop() {
                     theme={theme}
                     onApprovePr={() => {
                       if (activePr?.source === "github") {
-                        setError("GitHub PR 的合并需要通过已授权的 gh 流程操作。");
+                        notifyError("GitHub PR 的合并需要通过已授权的 gh 流程操作。");
                         return;
                       }
                       const selected = tasks.find((t) => t.ID === activePr?.id);
@@ -1200,6 +1201,7 @@ export default function Desktop() {
                 <div className={view === "browser" ? "h-full flex flex-col" : "hidden"}>
                   <BrowserView
                     agents={agents}
+                    openUrlRequest={browserRequest}
                     covered={view !== "browser" || Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
                     onSendToChat={(url, title) => {
                       setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
@@ -1294,7 +1296,7 @@ export default function Desktop() {
           onClose={() => setModal("")}
           onCreateSession={async ({ topic, selectedAgentIds }) => {
             if (!selectedAgentIds.length) {
-              setError("请启用角色");
+              notifyError("请启用角色");
               return false;
             }
             const response = await call(

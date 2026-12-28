@@ -1,12 +1,12 @@
 # Council 当前交接
 
-更新于 2026-12-27。本轮修复分支为 fix/windows-workspace-sandbox，基于 main 的 e6bc5bb。验证包沿用 0.3.1 版本号，未替换已发布的安装包。
+更新于 2026-12-28。本轮修复分支为 `fix/desktop-browser-and-design-docs`，基于 `main` 的 `9c735db`。验证包沿用 0.3.1 版本号，未替换已发布的安装包。
 
 ## 当前交付
 
-- Windows x64 安装包位于 work/windows-local-fixes/workspace/Council_0.3.1_x64-workspace-fixes-setup.exe。SHA-256 为 6CEC671D066046D0875264C46D083F2159F1FDB1771B19BB0DFE737534DC8F68。未签名，Windows 仍可能出现 SmartScreen 警告。
-- 同目录 payload/council.exe 是解包验证入口。保留同目录引擎、Node 和 adapter。original、verified、candidate 目录仅作历史对照。
-- Windows 无终端启动、原生目录选择、共享对话树、发送顺序、方案与文档、提供商连接按钮、菜单边界、内置网页和沙盒均已修改。已移除设置中的重播入口，保留正常启动动画及其开关。
+- Windows x64 安装包位于 `work/pr-desktop/Council_0.3.1_x64-pr-desktop-setup.exe`。SHA-256 为 `56C179EC5B49DCAEDD6FA7E162C49CD705F3415D45F771903DE1657059142531`。未签名，Windows 仍可能出现 SmartScreen 警告。
+- 同目录 payload/council.exe 是本次解包验证入口。保留同目录引擎、Node 和 adapter。内置网页按主界面的物理像素定位，切换设备预览或折叠侧栏时同步调整。下一项可在不同 DPI 的两块显示器间拖动实测。
+- 生产设置没有手动重播，保留正常启动动画及其开关。聊天链接可打开内置网页，离开浏览器后已打开的标签页保留。方案只列 AI 实际写入的设计文档及路径。操作错误使用可展开、可逐条关闭的通知。历史任务没有逐文件标记，依赖文件名识别，可能存在漏判或误判。
 - [本次验收](verification.md#本地修复包)列出每一步的证据。历史记录中的版本和结果只适用于当时的包。
 
 ## 下一步与阻塞项

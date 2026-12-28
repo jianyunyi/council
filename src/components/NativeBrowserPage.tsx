@@ -59,19 +59,16 @@ export function NativeBrowserPage(props: Props) {
       if (disposed) return;
       const { url, reload, covered } = current.current;
       const rect = element.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const leftCss = Math.max(0, rect.left);
-      const topCss = Math.max(0, rect.top);
-      const rightCss = Math.min(innerWidth, rect.right);
-      const bottomCss = Math.min(innerHeight, rect.bottom);
-      const x = Math.ceil(leftCss * dpr);
-      const y = Math.ceil(topCss * dpr);
-      const bounds = [
-        x,
-        y,
-        Math.floor(rightCss * dpr) - x,
-        Math.floor(bottomCss * dpr) - y,
-      ];
+      // The main WebView's pixel ratio can differ from the Windows monitor scale.
+      const viewport = window.visualViewport;
+      const scale = window.devicePixelRatio * (viewport?.scale ?? 1);
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      const x = Math.ceil(Math.max(0, rect.left - left) * scale);
+      const y = Math.ceil(Math.max(0, rect.top - top) * scale);
+      const right = Math.floor(Math.min(viewport?.width ?? innerWidth, rect.right - left) * scale);
+      const bottom = Math.floor(Math.min(viewport?.height ?? innerHeight, rect.bottom - top) * scale);
+      const bounds = [x, y, right - x, bottom - y];
       if (covered || current.current.active === false || bounds[2] < 1 || bounds[3] < 1 || document.hidden) {
         if (opened && shown) await command('hide');
         shown = false;
@@ -136,9 +133,12 @@ export function NativeBrowserPage(props: Props) {
     });
     const observer = new ResizeObserver(refresh);
     observer.observe(element);
-    // Adjacent panes can move the box without changing its dimensions.
-    observer.observe(document.documentElement);
+    // A centered phone or tablet can move while its own width stays fixed.
+    const pane = element.closest('main');
+    if (pane) observer.observe(pane);
     window.addEventListener('resize', refresh);
+    window.visualViewport?.addEventListener('resize', refresh);
+    window.visualViewport?.addEventListener('scroll', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
       disposed = true;
@@ -147,6 +147,8 @@ export function NativeBrowserPage(props: Props) {
       observer.disconnect();
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', refresh);
+      window.visualViewport?.removeEventListener('resize', refresh);
+      window.visualViewport?.removeEventListener('scroll', refresh);
       document.removeEventListener('visibilitychange', refresh);
       queue(async () => {
         unlisten?.();

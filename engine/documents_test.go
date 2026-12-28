@@ -3,8 +3,78 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestChangedDesignFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		if output, err := runDir(dir, "git", args...); err != nil {
+			t.Fatal(output, err)
+		}
+	}
+	git("init", "-q")
+	write(".gitignore", "ignored.md")
+	write("existing.md", "original")
+	write("unchanged.md", "same")
+	git("add", ".")
+	write("existing.md", "updated")
+	write("unchanged.md", "same")
+	write("ignored.md", "ignored")
+	write("README.md", "instructions")
+	write("other.md", "outside task")
+	if err := os.Mkdir(filepath.Join(dir, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	newName := filepath.Join("docs", "新设计.md")
+	write(newName, "new")
+	got := changedDesignFiles(dir, map[string]bool{newName: true, "existing.md": true, "unchanged.md": true, "ignored.md": true, "README.md": false})
+	if len(got) != 2 || !slices.Contains(got, newName) || !slices.Contains(got, "existing.md") {
+		t.Fatalf("expected only new and modified design files, got %v", got)
+	}
+}
+
+func TestOnlyDesignDocumentsFromCompletedWrites(t *testing.T) {
+	a := directTestApp(t)
+	w := a.w()
+	sendRequests(t, a, Request{Op: "start", Text: "Design", Seats: []int{0}})
+	dir := t.TempDir()
+	files := []string{"README.md", "logs.txt", "redesign-notes.md", "design.js", "设计方案.md", "api-design.mdx", "architecture.rst"}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("text"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Tasks = []Task{{Issue: w.ActiveSessionID, ID: "design", Dir: dir, Status: "written", Files: files}}
+	if docs := sessionDocuments(w); len(docs) != 3 || docs[0].Name != files[4] || docs[1].Name != files[5] || docs[2].Name != files[6] {
+		t.Fatalf("unexpected design documents: %+v", docs)
+	}
+	if _, err := readSessionDocument(w, "design", "README.md"); err == nil {
+		t.Fatal("ordinary document available through preview")
+	}
+	w.Tasks[0].DesignFiles = []string{}
+	if docs := sessionDocuments(w); len(docs) != 0 {
+		t.Fatal("explicit empty classification must override filename", docs)
+	}
+	w.Tasks[0].DesignFiles = []string{"api-design.mdx", "design.js", "not-written.md"}
+	if docs := sessionDocuments(w); len(docs) != 1 || docs[0].Name != "api-design.mdx" {
+		t.Fatal("expected only classified task documents", docs)
+	}
+	for _, status := range []string{"isolated", "discarded"} {
+		w.Tasks[0].Status = status
+		if docs := sessionDocuments(w); len(docs) != 0 {
+			t.Fatalf("unexpected documents for %s: %+v", status, docs)
+		}
+	}
+}
 
 func TestSessionDocumentsAndWorkspaceSwitch(t *testing.T) {
 	a := directTestApp(t)

@@ -49,7 +49,11 @@ const server = createServer(async (req, res) => {
     for await (const _ of req) { /* drain the fixture request */ }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const content = JSON.stringify({ files: [
-      { path: 'design.md', content: '# Worktree design document' },
+      { path: 'routing.md', designDocument: true, content: '# Worktree design document' },
+      { path: 'existing-design.md', designDocument: true, content: 'Same content' },
+      { path: 'ignored-design.md', designDocument: true, content: 'Ignored' },
+      { path: 'README.md', designDocument: false, content: 'Usage notes' },
+      { path: 'design-log.txt', designDocument: false, content: 'Build log' },
       { path: 'check.mjs', content: 'console.log("fixture complete")' },
     ], test: 'node check.mjs' });
     return res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 11 } }));
@@ -94,7 +98,9 @@ const server = createServer(async (req, res) => {
   const send = (event) => res.write('data: ' + JSON.stringify(event) + '\n\n');
   send({ choices: [{ delta: { content: partial } }] });
   await release.promise;
-  send({ choices: [{ delta: { content: final }, finish_reason: 'stop' }], usage: { total_tokens: 37 } });
+  const site = 'http://127.0.0.1:' + server.address().port + '/browser/';
+  const links = ' [参考页面](' + site + 'a) ' + site + 'b?source=chat#details。';
+  send({ choices: [{ delta: { content: final + links }, finish_reason: 'stop' }], usage: { total_tokens: 37 } });
   res.end('data: [DONE]\n\n');
 });
 
@@ -155,7 +161,7 @@ async function runWindow(label, action, directory = payload) {
     await page.getByRole('navigation').first().waitFor();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('presentation').first().waitFor({ state: 'hidden' });
-    await action(page);
+    await action(page, child.pid);
     report.cspViolations.push(...await page.evaluate(() => window.cspViolations));
   } catch (err) {
     release.resolve();
@@ -265,14 +271,15 @@ try {
     await area(page).getByText('Demo', { exact: true }).waitFor();
     await capture(page, '01-offline-proposal');
     await area(page).getByRole('tab', {name: /方案/}).click();
-    const plans = page.getByRole('region', { name: '方案与文档' });
-    await plans.getByText(/最小可验证行为/).waitFor();
-    assert.ok((await plans.innerText()).includes(database));
+    const plans = page.getByRole('region', { name: '方案文档' });
+    await plans.getByText(/当前还没有 AI 修改或完成的设计文档/).waitFor();
+    assert.doesNotMatch(await plans.innerText(), /最小可验证行为|council[.]db|草稿|Demo/);
+    assert.equal(await plans.getByRole('article').count(), 0);
     assert.equal(await editor(page).count(), 0);
     await capture(page, '01a-documents');
     await area(page).getByRole('tab', { name: '全部轮次' }).click();
     await editor(page).waitFor();
-    report.checks.push('Plans show the successful proposal with its SQLite path, all rounds restores the composer');
+    report.checks.push('Plans exclude chat proposals, demos and the SQLite path. All rounds restores the composer');
     await startSession(page, beta);
     await checkSession(page, beta, false);
     await button(page, '收起对话 · Council V3 回归').click();
@@ -306,6 +313,25 @@ try {
     await button(page, 'DeepSeek 私聊').click();
     await area(page).getByRole('note').getByText(privateText).waitFor();
     report.checks.push('Private chat, isolated recipient, persisted quoted message and no delegation');
+    await primaryTab(page, '内置浏览器').click();
+    const target = 'http://127.0.0.1:' + servicePort + '/browser/b?from=quote#part';
+    const address = page.getByLabel('浏览器地址栏');
+    await address.fill(target);
+    await address.press('Enter');
+    await page.getByText('Council protected B', {exact:true}).waitFor();
+    await button(page, '引用到对话').click();
+    await editor(page).filter({hasText: 'Council protected B'}).waitFor();
+    assert.ok((await editor(page).innerText()).includes(target));
+    await button(page, 'Send message').click();
+    await area(page).getByText('Demo', {exact:true}).nth(2).waitFor();
+    await button(area(page), 'Council protected B').first().click();
+    await page.getByRole('tab', {name: /Council protected B/}).waitFor();
+    assert.equal(await address.inputValue(), target);
+    await primaryTab(page, '议事工作台').click();
+    await primaryTab(page, '内置浏览器').click();
+    assert.equal(await address.inputValue(), target);
+    await primaryTab(page, '议事工作台').click();
+    report.checks.push('A quoted webpage keeps its query and fragment when reopened from chat and across view switches');
   });
   await runWindow('direct-restart', async (page) => {
     await area(page).getByRole('note').getByText(privateText).waitFor();
@@ -442,7 +468,7 @@ try {
     await primaryTab(page, '议事工作台').click();
     report.checks.push('Terminal height by drag and keyboard, restored after collapse and reload, and reset');
   });
-  await runWindow('restart', async (page) => {
+  await runWindow('restart', async (page, appPid) => {
     await checkSession(page, alpha, true);
     await capture(page, '04-restarted');
     await entry(page, beta).click();
@@ -464,11 +490,29 @@ try {
     await address.press('Enter');
     await page.locator('[data-native-browser]').waitFor();
     await page.getByText('Council protected A', {exact:true}).waitFor();
+    const checkBounds = async (mode) => {
+      const actual = JSON.parse(execFileSync('pwsh', ['-NoProfile', '-File', 'tests/desktop/browser-bounds.ps1', '-AppPid', String(appPid)], {windowsHide: true, encoding: 'utf8'}));
+      const expected = await page.locator('[data-native-browser]').evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return [r.left, r.top, r.right, r.bottom].map(edge => edge * devicePixelRatio);
+      });
+      (report.browserBounds ??= []).push({mode, actual, expected});
+      assert.ok(expected.every((edge, i) => Math.abs(edge - actual[i]) <= 1), mode + ' WebView2 outside its pane');
+    };
+    await checkBounds('desktop');
     await capture(page, '04a-browser');
     await button(page, '手机视图').click();
     const phone = await page.locator('[data-native-browser]').boundingBox();
     assert.ok(phone.width >= 350 && phone.width <= 390);
+    await checkBounds('mobile');
+    await page.keyboard.press('Control+b');
+    await checkBounds('mobile collapsed sidebar');
+    await button(page, '平板视图').click();
+    await checkBounds('tablet');
+    await page.keyboard.press('Control+b');
     await button(page, '桌面视图').click();
+    await checkBounds('desktop restored');
+    report.checks.push('Native child window matches all four pane edges within one physical pixel across viewport and sidebar changes');
     await address.fill(origin + '/browser/b');
     await address.press('Enter');
     await page.getByText('Council protected B', {exact:true}).waitFor();
@@ -480,8 +524,33 @@ try {
     await page.locator('[data-native-browser]').waitFor();
     await primaryTab(page, '议事工作台').click();
     report.checks.push('Native WebView2 loads a frame-denied page, forwards its title and supports viewport changes, back and tab switching');
+    // Keep the 503 fixture deterministic for both new and migrated workspaces.
+    await button(page, '预算').click();
+    const budget = page.getByRole('dialog');
+    await budget.locator('input[name=AutoRetry]').uncheck();
+    await budget.locator('input[name=MaxRetries]').fill('1');
+    await button(budget, '保存').click();
+    await budget.waitFor({ state: 'hidden' });
     await button(page, '管理').click();
     await button(page, '模型网关').click();
+    await page.getByLabel('OpenAI 兼容网关地址').fill('http://example.invalid/v1');
+    const notices = page.getByRole('region', {name: '通知'});
+    for (let i = 1; i <= 3; i++) {
+      await button(page, '保存网关').click();
+      await notices.getByText('仅允许 HTTPS 或本机 HTTP', {exact:true}).nth(i - 1).waitFor();
+    }
+    await notices.hover();
+    await page.waitForFunction(() => {
+      const cards = Array.from(document.querySelectorAll('.tst-toast'), card => card.getBoundingClientRect());
+      return cards.length === 3 && cards.slice(1).every((card, i) => card.bottom < cards[i].top);
+    });
+    assert.equal(await button(notices, '关闭通知').count(), 3);
+    await capture(page, '04b-toasts');
+    for (let i = 2; i >= 0; i--) {
+      await button(notices, '关闭通知').first().click();
+      await page.waitForFunction(n => document.querySelectorAll('.tst-toast').length === n, i);
+    }
+    report.checks.push('Repeated gateway validation errors stack, expand on hover and dismiss without closing the form');
     await page.getByLabel('OpenAI 兼容网关地址').fill('http://127.0.0.1:' + servicePort + '/v1');
     await button(page, '保存网关').click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -501,6 +570,16 @@ try {
     assert.deepEqual(report.requests, [{ model: 'deepseek-chat', stream: true, includesAlpha: false, includesBeta: true }]);
     await capture(page, '06-stream-complete');
     report.checks.push('Loopback response, Live API label, token count and session-scoped HTTP context');
+    for (const [label, target, title] of [
+      ['参考页面', '/browser/a', 'Council protected A'],
+      [origin + '/browser/b?source=chat#details', '/browser/b?source=chat#details', 'Council protected B'],
+    ]) {
+      await button(area(page), label).click();
+      await page.getByText(title, { exact: true }).waitFor();
+      assert.equal(await address.inputValue(), origin + target);
+      await primaryTab(page, '议事工作台').click();
+    }
+    report.checks.push('AI Markdown links and plain URLs open their exact destinations in the native browser');
     await button(page, '继续 · 质询').click();
     await area(page).getByText('API Error', { exact: true }).first().waitFor();
     await button(page, '重试席位').waitFor();
@@ -511,6 +590,10 @@ try {
     assert.doesNotMatch(await area(page).innerText(), /Live API|API Error/);
     report.checks.push('HTTP 503 produced API Error and retry action without relabeling offline history');
     await button(page, '打开设置').click();
+    await page.getByRole('button', { name: /外观与动效/ }).first().click();
+    await page.getByText('启动时播放开场动画', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/重播开场动画|Replay Intro/).count(), 0);
+    report.checks.push('Production appearance settings have no manual intro replay');
     await page.getByRole('button', { name: /AI 模型供应商/ }).first().click();
     await button(page, '添加自定义供应商').click();
     const form = page.locator('form').filter({ hasText: '供应商名称' });
@@ -560,7 +643,10 @@ try {
     await dialog.getByLabel('工作区目录').fill(root);
     await button(dialog, '创建并进入工作区').click();
     await dialog.waitFor({ state: 'hidden' });
-    execFileSync('git', ['-C', root, '-c', 'user.name=Council Test', '-c', 'user.email=fixture@localhost', 'commit', '--allow-empty', '-m', 'Fixture'], { windowsHide: true });
+    writeFileSync(resolve(root, 'existing-design.md'), 'Same content');
+    writeFileSync(resolve(root, '.gitignore'), 'ignored-design.md');
+    execFileSync('git', ['-C', root, 'add', 'existing-design.md', '.gitignore'], { windowsHide: true });
+    execFileSync('git', ['-C', root, '-c', 'user.name=Council Test', '-c', 'user.email=fixture@localhost', 'commit', '-m', 'Fixture'], { windowsHide: true });
     await startSession(page, topic);
     await entry(page, alpha).click();
     await area(page).getByRole('heading', { name: 'Council V3 回归' }).waitFor();
@@ -588,12 +674,16 @@ try {
     await button(page, '审查差异').waitFor();
     const written = (await engine({Op:'state'})).Tasks[0];
     assert.equal(written.Status, 'written');
-    assert.ok(existsSync(resolve(written.Dir, 'design.md')) && !existsSync(resolve(root, 'design.md')));
+    assert.ok(existsSync(resolve(written.Dir, 'routing.md')) && !existsSync(resolve(root, 'routing.md')));
+    assert.deepEqual(written.DesignFiles, ['routing.md']);
     await primaryTab(page, '议事工作台').click();
     await area(page).getByRole('tab', {name: /方案/}).click();
     await button(page, '查看正文').click();
     await page.getByText('# Worktree design document', { exact:true }).waitFor();
-    assert.ok((await area(page).innerText()).includes(resolve(written.Dir, 'design.md')));
+    const plans = page.getByRole('region', { name: '方案文档' });
+    assert.equal(await plans.getByRole('article').count(), 1);
+    assert.equal(await plans.locator('code').innerText(), resolve(written.Dir, 'routing.md'));
+    assert.doesNotMatch(await plans.innerText(), /README|design-log|check[.]mjs|council[.]db|草稿|Demo/);
     await capture(page, '09-document-preview');
     report.checks.push('Approved decision creates an isolated Git worktree and the plan tab reads the generated document at its exact location');
     await primaryTab(page, 'AI 沙盒').click();

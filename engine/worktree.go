@@ -126,8 +126,11 @@ func (a *App) work(q Request) (resultErr error) {
 			return fmt.Errorf("AI 生成任务变更失败：%w", e)
 		}
 		var plan struct {
-			Files []struct{ Path, Content string }
-			Test  string
+			Files []struct {
+				Path, Content  string
+				DesignDocument *bool
+			}
+			Test string
 		}
 		if e = jsonUnmarshal(s, &plan); e != nil {
 			return errors.New("角色未返回有效结构化变更")
@@ -136,6 +139,7 @@ func (a *App) work(q Request) (resultErr error) {
 			return errors.New("变更文件数超出限制")
 		}
 		t.Files = nil
+		designs := make(map[string]bool)
 		for _, f := range plan.Files {
 			p := filepath.Clean(f.Path)
 			if filepath.IsAbs(p) || p == "." || strings.HasPrefix(p, ".."+string(os.PathSeparator)) || strings.ContainsAny(f.Content, "\x00") {
@@ -149,7 +153,15 @@ func (a *App) work(q Request) (resultErr error) {
 				return err
 			}
 			t.Files = append(t.Files, p)
+			if route.base != "" {
+				if f.DesignDocument != nil {
+					designs[p] = *f.DesignDocument
+				} else {
+					designs[p] = designFilename(p)
+				}
+			}
 		}
+		t.DesignFiles = changedDesignFiles(t.Dir, designs)
 		t.Test = plan.Test
 		t.Status = "written"
 		t.Output = "等待用户在隔离容器中批准并运行"
