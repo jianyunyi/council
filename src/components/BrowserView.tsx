@@ -807,41 +807,43 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                 <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                   <span>独立网页视图 · 网页无法读取 Council 工作区</span>
                 </div>
-                <div className={`flex-1 min-h-0 bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
-                  <NativeBrowserPage
-                    url={tab.url}
-                    reload={reloadByTab[tab.id] ?? 0}
-                    active={isTabActive}
-                    covered={covered || !isTabActive}
-                    onPage={({ kind, url, title }) => {
-                      if (kind === 'started') {
-                        setLoadingByTab((prev) => ({ ...prev, [tab.id]: true }));
-                      }
-                      if (kind === 'popup' && url) handleNewTab(url);
-                      if (kind === 'title' && title) {
-                        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, title } : t)));
-                      }
-                      if (kind === 'finished') {
-                        setLoadingByTab((prev) => ({ ...prev, [tab.id]: false }));
-                        if (!url) return;
-                        const isHistoryNav = Boolean(pendingHistoryTargetRef.current[tab.id]);
-                        delete pendingHistoryTargetRef.current[tab.id];
-                        setTabs((prev) =>
-                          prev.map((t) => {
-                            if (t.id !== tab.id) return t;
-                            if (isHistoryNav) {
-                              const nextHistory = [...t.history];
-                              nextHistory[t.historyIndex] = url;
-                              return { ...t, url, history: nextHistory };
-                            }
-                            if (t.url === url) return t;
-                            const history = [...t.history.slice(0, t.historyIndex + 1), url];
-                            return { ...t, url, history, historyIndex: history.length - 1 };
-                          })
-                        );
-                      }
-                    }}
-                  />
+                <div className="flex-1 min-h-0 mx-2 mb-2">
+                  <div className={`h-full bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
+                    <NativeBrowserPage
+                      url={tab.url}
+                      reload={reloadByTab[tab.id] ?? 0}
+                      active={isTabActive}
+                      covered={covered || !isTabActive}
+                      onPage={({ kind, url, title }) => {
+                        if (kind === 'started') {
+                          setLoadingByTab((prev) => ({ ...prev, [tab.id]: true }));
+                        }
+                        if (kind === 'popup' && url) handleNewTab(url);
+                        if (kind === 'title' && title) {
+                          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, title } : t)));
+                        }
+                        if (kind === 'finished') {
+                          setLoadingByTab((prev) => ({ ...prev, [tab.id]: false }));
+                          if (!url) return;
+                          const isHistoryNav = Boolean(pendingHistoryTargetRef.current[tab.id]);
+                          delete pendingHistoryTargetRef.current[tab.id];
+                          setTabs((prev) =>
+                            prev.map((t) => {
+                              if (t.id !== tab.id) return t;
+                              if (isHistoryNav) {
+                                const nextHistory = [...t.history];
+                                nextHistory[t.historyIndex] = url;
+                                return { ...t, url, history: nextHistory };
+                              }
+                              if (t.url === url) return t;
+                              const history = [...t.history.slice(0, t.historyIndex + 1), url];
+                              return { ...t, url, history, historyIndex: history.length - 1 };
+                            })
+                          );
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
             );

@@ -4,12 +4,38 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
 type sessionDocument struct {
 	TaskID, Name, Path, Status string
+}
+
+func changedDesignFiles(dir string, candidates map[string]bool) []string {
+	files := []string{}
+	var paths []string
+	for name, design := range candidates {
+		if design {
+			paths = append(paths, filepath.ToSlash(name))
+		}
+	}
+	if len(paths) == 0 {
+		return files
+	}
+	args := []string{"-C", dir, "--literal-pathspecs", "ls-files", "-z", "--modified", "--others", "--exclude-standard", "--"}
+	changed, err := run("git", append(args, paths...)...)
+	if err != nil {
+		return files
+	}
+	for _, path := range strings.Split(changed, "\x00") {
+		name := filepath.FromSlash(path)
+		if candidates[name] {
+			files = append(files, name)
+		}
+	}
+	return files
 }
 
 func readSessionDocument(w *Workspace, id, name string) (string, error) {
@@ -38,6 +64,21 @@ func readSessionDocument(w *Workspace, id, name string) (string, error) {
 	return "", errors.New("当前会话没有可读取的该文档")
 }
 
+// Older tasks and gateways have no per-file design flag.
+func designFilename(name string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(name), filepath.Ext(name)))
+	if strings.Contains(base, "设计") || strings.Contains(base, "架构") || strings.Contains(base, "方案") {
+		return true
+	}
+	for _, word := range strings.FieldsFunc(base, func(r rune) bool { return strings.ContainsRune(" ._-", r) }) {
+		switch word {
+		case "design", "architecture", "spec", "specification", "proposal", "adr", "rfc":
+			return true
+		}
+	}
+	return false
+}
+
 // List only files recorded by this session's tasks and verified on disk.
 func sessionDocuments(w *Workspace) []sessionDocument {
 	if w == nil || w.ActiveSession() == nil || w.ActiveSession().Direct {
@@ -45,7 +86,12 @@ func sessionDocuments(w *Workspace) []sessionDocument {
 	}
 	var docs []sessionDocument
 	for _, task := range w.Tasks {
-		if task.Issue != w.ActiveSessionID || task.Status == "discarded" {
+		if task.Issue != w.ActiveSessionID {
+			continue
+		}
+		switch task.Status {
+		case "written", "tested", "review", "committed", "merged":
+		default:
 			continue
 		}
 		dir := task.Dir
@@ -60,6 +106,13 @@ func sessionDocuments(w *Workspace) []sessionDocument {
 			continue
 		}
 		for _, name := range task.Files {
+			if task.DesignFiles == nil {
+				if !designFilename(name) {
+					continue
+				}
+			} else if !slices.Contains(task.DesignFiles, name) {
+				continue
+			}
 			switch strings.ToLower(filepath.Ext(name)) {
 			case ".md", ".mdx", ".txt", ".rst", ".adoc", ".pdf", ".docx":
 			default:

@@ -43,6 +43,7 @@ type Task struct {
 	ID, Issue, Name, Model, Title, Dir, Branch, Base, Target, Diff, Commit, Status, Output, PR, Test, Tree, Decision string
 	Pushed                                                                                                           bool
 	Files                                                                                                            []string
+	DesignFiles                                                                                                      []string
 }
 type Workspace struct {
 	Name, Path, Exclude            string

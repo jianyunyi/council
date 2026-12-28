@@ -41,6 +41,8 @@ import { CompletedTaskChecklist } from './CompletedTaskChecklist';
 import {
   StreamingCodeBlock,
   StreamingReplyText,
+  splitInlineText,
+  parseInlineLink,
   StreamingThinkingPill,
   hasCompletedStream,
   markStreamCompleted,
@@ -59,11 +61,8 @@ export interface DelegateAgentPayload {
 }
 
 interface DeliberationViewProps {
-  plans?: Array<{ id: string; stage: string; author: string; text: string; demo: boolean; approved: boolean }>;
-  documents?: Array<{ TaskID: string; Name: string; Path: string; Status: string }>;
+  documents?: Array<{ TaskID: string; Name: string; Path: string }>;
   onReadDocument?: (id: string, name: string) => Promise<string>;
-  database?: string;
-  sessionId?: string;
   channel: ChannelItem;
   activeWorkspace?: UserWorkspace | null;
   onOpenCreateUserWorkspace?: () => void;
@@ -90,6 +89,7 @@ interface DeliberationViewProps {
   onRetrySeat?: () => void;
   onApprovalDecision: (messageId: string, decision: 'approved' | 'skipped' | 'chat') => void;
   onNavigateView: (view: WorkspaceView, agentId?: string) => void;
+  onOpenBrowser?: (url: string) => void;
   onNavigateReview?: (prNumber: number) => void;
   onInspectAgent: (agentId: string) => void;
   onBackToCouncil?: () => void;
@@ -133,6 +133,7 @@ interface IncomingAiBubbleBodyProps {
   compact: boolean;
   isStreamingAny: boolean;
   onCopySnippet: (msgId: string, code: string) => void;
+  onOpenBrowser: DeliberationViewProps['onOpenBrowser'];
   onNavigateView: (view: WorkspaceView, agentId?: string) => void;
   onApprovalDecision: (messageId: string, decision: 'approved' | 'skipped' | 'chat') => void;
   onDelegateAgent?: (payload: DelegateAgentPayload) => void;
@@ -158,6 +159,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
   compact,
   isStreamingAny,
   onCopySnippet,
+  onOpenBrowser,
   onNavigateView,
   onApprovalDecision,
   onDelegateAgent,
@@ -251,7 +253,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
         animate={shouldStream && !msg.liveStreaming}
         liveStreaming={Boolean(msg.liveStreaming)}
         fontSize={fontSize}
-        onOpenBrowser={() => onNavigateView('browser')}
+        onOpenBrowser={onOpenBrowser}
         onComplete={handleTextComplete}
       />
 
@@ -581,7 +583,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
 };
 
 export const DeliberationView: React.FC<DeliberationViewProps> = ({
-  plans = [], documents = [], database, sessionId, onReadDocument,
+  documents = [], onReadDocument,
   channel,
   activeWorkspace = null,
   onOpenCreateUserWorkspace,
@@ -608,6 +610,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   onRetrySeat,
   onApprovalDecision,
   onNavigateView,
+  onOpenBrowser,
   onNavigateReview,
   onInspectAgent,
   onBackToCouncil,
@@ -679,35 +682,20 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   const enabledAgents = agents.filter((a) => a.enabledInWorkspace);
 
   const renderRichTextInline = (text: string) => {
-    const parts = text.split(
-      /(\[[^\]]+\]\((?:https?:\/\/|council:\/\/)[^\s)]+\)|@[a-zA-Z0-9_-]+|\/[a-z-]+|\*\*[^*]+\*\*|`[^`]+`)/g
-    );
-    return parts.map((part, idx) => {
-      const linkMatch = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|council:\/\/)[^\s)]+)\)$/);
-      if (linkMatch) {
-        const [, label, href] = linkMatch;
-        if (href.startsWith('council://')) {
-          return (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => onNavigateView('browser')}
-              className="font-medium underline decoration-teal-600/50 text-teal-700 dark:text-[#00C29F] hover:opacity-80 cursor-pointer"
-            >
-              {label}
-            </button>
-          );
-        }
+    return splitInlineText(text).map((part, idx) => {
+      const link = parseInlineLink(part);
+      if (link) {
+        const { label, href } = link;
         return (
-          <a
+          <button
             key={idx}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
+            type="button"
+            title={href}
+            onClick={() => onOpenBrowser?.(href)}
             className="font-medium underline decoration-teal-600/50 text-teal-700 dark:text-[#00C29F] hover:opacity-80"
           >
             {label}
-          </a>
+          </button>
         );
       }
       if (part.startsWith('@')) {
@@ -950,18 +938,13 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
       </div>
 
       {phaseFilter === 'proposal' && !channel.isDirect ? (
-        <section aria-label={t('方案与文档', 'Plans and documents')} className="flex-1 min-h-0 overflow-y-auto p-5 text-[var(--text-primary)]">
+        <section aria-label={t('方案文档', 'Design documents')} className="flex-1 min-h-0 overflow-y-auto p-5 text-[var(--text-primary)]">
           <div className="max-w-3xl mx-auto space-y-4">
-            <h2 className="text-base font-semibold">{t('方案与文档', 'Plans and documents')}</h2>
-            {sessionId && <div className="text-xs text-[var(--text-muted)] space-y-1">
-              <p>{t('会话', 'Session')} · {sessionId}</p>
-              <p className="break-all select-text">{t('方案存放位置', 'Proposal storage')} · {database}</p>
-            </div>}
-            {!plans.length && !documents.length && <p className="text-sm text-[var(--text-muted)]">{t('本次对话还没有方案或文档。完成提案后可在这里查看。', 'No proposals or documents yet. Complete a proposal to see it here.')}</p>}
+            <h2 className="text-base font-semibold">{t('方案文档', 'Design documents')}</h2>
+            {!documents.length && <p className="text-sm text-[var(--text-muted)]">{t('当前还没有 AI 修改或完成的设计文档。', 'No AI-modified or completed design documents yet.')}</p>}
             {documents.map((file) => <article key={file.TaskID + file.Path} className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] break-all">
               <h3 className="font-medium text-sm">{file.Name}</h3>
-              <p className="mt-2 text-xs text-[var(--text-muted)]">{file.Status === 'merged' ? t('已合入工作区', 'Merged') : t('任务工作树', 'Task worktree')} · {file.TaskID}</p>
-              <code className="select-text text-xs">{file.Path}</code>
+              <code className="block mt-2 select-text text-xs text-[var(--text-muted)]">{file.Path}</code>
               {onReadDocument && /\.(md|mdx|txt|rst|adoc)$/i.test(file.Name) && <button type="button"
                 className="block mt-2 text-xs text-teal-700 dark:text-[#00C29F] cursor-pointer"
                 onClick={async () => {
@@ -972,11 +955,6 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                   } catch { setPreview(null); }
                 }}>{preview?.path === file.Path ? t('收起正文', 'Hide text') : t('查看正文', 'View text')}</button>}
               {preview?.path === file.Path && <pre className="mt-3 text-sm leading-6 whitespace-pre-wrap select-text">{preview.text}</pre>}
-            </article>)}
-            {[...plans].reverse().map((plan) => <article key={plan.id} className="p-4 rounded-xl bg-[var(--surface-card)] border border-[var(--border-hairline)]">
-              <h3 className="font-medium text-sm">{plan.stage} · {plan.author} · {plan.approved ? t('已裁决', 'Approved') : t('草稿', 'Draft')} {plan.demo && '· Demo'}</h3>
-              <time className="text-xs text-[var(--text-muted)]">{new Date(plan.id).toLocaleString(locale)}</time>
-              <div className="mt-3 select-text whitespace-pre-wrap break-words text-sm leading-6">{renderRichTextInline(plan.text)}</div>
             </article>)}
           </div>
         </section>
@@ -1230,6 +1208,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                         isStreamingAny={isStreaming}
                         onCopySnippet={handleCopySnippet}
                         onNavigateView={onNavigateView}
+                        onOpenBrowser={onOpenBrowser}
                         onApprovalDecision={onApprovalDecision}
                         onDelegateAgent={msg.liveMeta?.mode === 'error' ? undefined : onDelegateAgent}
                         canRetry={Boolean(

@@ -12,17 +12,25 @@ interface TokenSegment {
   href?: string;
 }
 
-function tokenizeRichText(input: string): TokenSegment[] {
-  const parts = input.split(
-    /(\[[^\]]+\]\((?:https?:\/\/|council:\/\/)[^\s)]+\)|@[a-zA-Z0-9_-]+|\/[a-z-]+|\*\*[^*]+\*\*|`[^`]+`)/g
+export function splitInlineText(input: string): string[] {
+  return input.split(
+    /(\[[^\]]+\]\((?:https?:\/\/|council:\/\/)(?:[^\s()]|\([^\s()]*\))+\)|https?:\/\/(?:[^\s<>\x60"'，。；！？、【】（）「」()\[\]]|\([^\s()]*\))+(?<![.,;:!?])|@[a-zA-Z0-9_-]+|\/[a-z-]+|\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g
   );
-  const tokens: TokenSegment[] = [];
+}
 
-  for (const part of parts) {
+export function parseInlineLink(part: string) {
+  if (/^https?:\/\//.test(part)) return { label: part, href: part };
+  const match = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|council:\/\/)[^\s]+)\)$/);
+  return match && { label: match[1], href: match[2] };
+}
+
+function tokenizeRichText(input: string): TokenSegment[] {
+  const tokens: TokenSegment[] = [];
+  for (const part of splitInlineText(input)) {
     if (!part) continue;
-    const linkMatch = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|council:\/\/)[^\s)]+)\)$/);
-    if (linkMatch) {
-      tokens.push({ text: linkMatch[1], kind: 'link', href: linkMatch[2] });
+    const link = parseInlineLink(part);
+    if (link) {
+      tokens.push({ text: link.label, kind: 'link', href: link.href });
     } else if (part.startsWith('@')) {
       tokens.push({ text: part, kind: 'mention' });
     } else if (part.startsWith('/')) {
@@ -153,7 +161,7 @@ interface StreamingReplyTextProps {
   animate: boolean;
   liveStreaming?: boolean;
   fontSize?: number;
-  onOpenBrowser?: () => void;
+  onOpenBrowser?: (url: string) => void;
   onComplete?: () => void;
 }
 
@@ -207,28 +215,17 @@ export const StreamingReplyText: React.FC<StreamingReplyTextProps> = ({
   const renderToken = (tok: TokenSegment, idx: number, fade: boolean) => {
     const cls = `${tokenClassName(tok.kind)} ${fade ? 'animate-message-in inline' : ''}`.trim();
     if (tok.kind === 'link' && tok.href) {
-      if (tok.href.startsWith('council://')) {
-        return (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => onOpenBrowser?.()}
-            className={`${cls} cursor-pointer`}
-          >
-            {tok.text}
-          </button>
-        );
-      }
+      const href = tok.href;
       return (
-        <a
+        <button
           key={idx}
-          href={tok.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={cls}
+          type="button"
+          title={href}
+          onClick={() => onOpenBrowser?.(href)}
+          className={`${cls} cursor-pointer`}
         >
           {tok.text}
-        </a>
+        </button>
       );
     }
     return (
