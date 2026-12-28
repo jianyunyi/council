@@ -40,6 +40,7 @@ import {
   MentionPickerComposerHandle,
 } from './MentionPickerComposer';
 import { CompletedTaskChecklist } from './CompletedTaskChecklist';
+import { CopyStreamButton, copyTextToClipboard } from './CopyStreamButton';
 import {
   StreamingCodeBlock,
   StreamingReplyText,
@@ -178,8 +179,13 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
   onScrollToEnd,
 }) => {
   const { locale, t } = useI18n();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
   const presets = locale === 'en-US' ? DELEGATE_TASK_PRESETS_EN : DELEGATE_TASK_PRESETS_ZH;
   const errorMeta = msg.liveMeta?.mode === 'error' ? msg.liveMeta : undefined;
+  const copyText = errorMeta && errorMeta.errorReason && !msg.content.includes(errorMeta.errorReason)
+    ? `${msg.content}\n${errorMeta.errorReason}`
+    : msg.content;
   const retriesLeft = (errorMeta?.maxRetries ?? 1) - ((errorMeta?.attempts ?? 1) - 1);
   const shouldStreamRef = useRef(
     Boolean(!errorMeta && msg.isStreaming && !hasCompletedStream(msg.id))
@@ -229,8 +235,9 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
 
   return (
     <div
+      ref={cardRef}
       style={agentMeta ? { borderLeftColor: agentMeta.accentHex } : undefined}
-      className={`rounded-[14px] px-4 py-3 bg-[var(--surface-panel)]/55 border border-[var(--border-hairline)] ${
+      className={`relative rounded-[14px] px-4 py-3 bg-[var(--surface-panel)]/55 border border-[var(--border-hairline)] ${
         agentMeta ? 'border-l-[2.5px]' : ''
       } text-sm leading-relaxed text-[var(--text-primary)]`}
     >
@@ -267,15 +274,19 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
         />
       )}
 
-      {!errorMeta && <StreamingReplyText
-        messageId={msg.id}
-        content={msg.content}
-        animate={shouldStream && !msg.liveStreaming}
-        liveStreaming={Boolean(msg.liveStreaming)}
-        fontSize={fontSize}
-        onOpenBrowser={onOpenBrowser}
-        onComplete={handleTextComplete}
-      />}
+      {!errorMeta && (
+        <div ref={textRef}>
+          <StreamingReplyText
+            messageId={msg.id}
+            content={msg.content}
+            animate={shouldStream && !msg.liveStreaming}
+            liveStreaming={Boolean(msg.liveStreaming)}
+            fontSize={fontSize}
+            onOpenBrowser={onOpenBrowser}
+            onComplete={handleTextComplete}
+          />
+        </div>
+      )}
 
       {errorMeta && (
         <div
@@ -295,7 +306,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
               </span>
             )}
           </div>
-          <div className="font-mono text-[11.5px] text-rose-800 dark:text-rose-300 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <div ref={textRef} className="font-mono text-[11.5px] text-rose-800 dark:text-rose-300 whitespace-pre-wrap [overflow-wrap:anywhere]">
             {msg.content}
             {errorMeta.errorReason && !msg.content.includes(errorMeta.errorReason) && `\n${errorMeta.errorReason}`}
           </div>
@@ -593,9 +604,139 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
               </button>
             )}
           </div>
-          <span>{msg.timestamp}</span>
+          <div className="flex items-center gap-2">
+            <span>{msg.timestamp}</span>
+            <CopyStreamButton
+              text={copyText}
+              containerRef={cardRef}
+              sourceRef={textRef}
+              disabled={Boolean(msg.liveStreaming)}
+              ariaLabel={t('复制消息内容', 'Copy message')}
+              title={t('复制内容', 'Copy message')}
+            />
+          </div>
         </motion.div>
       )}
+    </div>
+  );
+};
+
+interface HumanBubbleCardProps {
+  msg: DeliberationMessage;
+  fontSize: number;
+  readReceipts: boolean;
+  account?: UserAccount | null;
+  renderedContent: React.ReactNode;
+  onSetReplyingTo: (ref: MessageReplyRef) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+}
+
+const HumanBubbleCard: React.FC<HumanBubbleCardProps> = ({
+  msg,
+  fontSize,
+  readReceipts,
+  account,
+  renderedContent,
+  onSetReplyingTo,
+  onToggleReaction,
+}) => {
+  const { t } = useI18n();
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLParagraphElement>(null);
+
+  return (
+    <div className="max-w-3xl mx-auto flex justify-end group">
+      <div className="flex items-end gap-2 max-w-[88%] sm:max-w-[78%]">
+        {!msg.pending && (
+          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 flex items-center gap-1 pb-1 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onSetReplyingTo({
+                  id: msg.id,
+                  senderHandle: 'You',
+                  preview: msg.content,
+                })
+              }
+              title="Reply to message"
+              className="p-1.5 rounded-full hover:bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <CornerUpLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleReaction(msg.id, '👍')}
+              title="React"
+              className="p-1.5 rounded-full hover:bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer text-xs"
+            >
+              <Heart className={`w-3.5 h-3.5 ${msg.reaction ? 'fill-rose-500 text-rose-500' : ''}`} />
+            </button>
+          </div>
+        )}
+
+        <div className="relative min-w-0">
+          <div
+            ref={bubbleRef}
+            className="relative rounded-2xl rounded-br-sm px-4 py-2.5 bg-[#E6F5F0] text-zinc-900 border border-teal-600/20 dark:bg-[#0D332B] dark:text-zinc-100 dark:border-[#00C29F]/25 text-sm leading-relaxed"
+          >
+            {msg.replyTo && (
+              <div role="note" aria-label={t('引用消息', 'Quoted message')} className="mb-2 px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] text-xs">
+                <div className="font-semibold text-teal-700 dark:text-[#00C29F]">
+                  {msg.replyTo.senderHandle}
+                </div>
+                <div className="text-[var(--text-secondary)] truncate">
+                  {msg.replyTo.preview}
+                </div>
+              </div>
+            )}
+
+            <p
+              ref={textRef}
+              style={{ fontSize: `${fontSize}px` }}
+              className="whitespace-pre-wrap"
+            >
+              {renderedContent}
+            </p>
+
+            <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums text-[var(--text-muted)]">
+              <span>{msg.timestamp}</span>
+              {readReceipts && msg.readReceipt && (
+                <CheckCheck
+                  aria-label={t('已保存到会话', 'Saved to session')}
+                  className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]"
+                />
+              )}
+              {!msg.pending && (
+                <CopyStreamButton
+                  text={msg.content}
+                  containerRef={bubbleRef}
+                  sourceRef={textRef}
+                  size="sm"
+                  ariaLabel={t('复制消息内容', 'Copy message')}
+                  title={t('复制内容', 'Copy message')}
+                />
+              )}
+            </div>
+          </div>
+
+          {msg.reaction && (
+            <button
+              type="button"
+              onClick={() => onToggleReaction(msg.id, msg.reaction!)}
+              className="absolute -bottom-2.5 right-3 px-1.5 py-0.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[11px] shadow-sm cursor-pointer"
+            >
+              {msg.reaction}
+            </button>
+          )}
+        </div>
+
+        <UserAvatar
+          account={account}
+          size="sm"
+          rounded="squircle"
+          className="mb-0.5"
+        />
+      </div>
     </div>
   );
 };
@@ -690,7 +831,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   };
 
   const handleCopySnippet = (msgId: string, code: string) => {
-    navigator.clipboard?.writeText(code);
+    void copyTextToClipboard(code);
     setCopiedCodeId(msgId);
     setTimeout(() => setCopiedCodeId(null), 1800);
   };
@@ -1003,89 +1144,16 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
             // Outgoing Human Bubble (Right-aligned WhatsApp / Instagram DM style)
             if (isHuman) {
               return (
-                <div
+                <HumanBubbleCard
                   key={msg.id}
-                  className="max-w-3xl mx-auto flex justify-end group"
-                >
-                  <div className="flex items-end gap-2 max-w-[88%] sm:max-w-[78%]">
-                    {/* Hover Reply / React actions on left of outgoing bubble */}
-                    {!msg.pending && <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 flex items-center gap-1 pb-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSetReplyingTo({
-                            id: msg.id,
-                            senderHandle: 'You',
-                            preview: msg.content,
-                          })
-                        }
-                        title="Reply to message"
-                        className="p-1.5 rounded-full hover:bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                      >
-                        <CornerUpLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleReaction(msg.id, '👍')}
-                        title="React"
-                        className="p-1.5 rounded-full hover:bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer text-xs"
-                      >
-                        <Heart className={`w-3.5 h-3.5 ${msg.reaction ? 'fill-rose-500 text-rose-500' : ''}`} />
-                      </button>
-                    </div>}
-
-                    <div className="relative min-w-0">
-                      <div className="rounded-2xl rounded-br-sm px-4 py-2.5 bg-[#E6F5F0] text-zinc-900 border border-teal-600/20 dark:bg-[#0D332B] dark:text-zinc-100 dark:border-[#00C29F]/25 text-sm leading-relaxed">
-                        {/* Quoted Reply inside Bubble */}
-                        {msg.replyTo && (
-                          <div role="note" aria-label={t('引用消息', 'Quoted message')} className="mb-2 px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] text-xs">
-                            <div className="font-semibold text-teal-700 dark:text-[#00C29F]">
-                              {msg.replyTo.senderHandle}
-                            </div>
-                            <div className="text-[var(--text-secondary)] truncate">
-                              {msg.replyTo.preview}
-                            </div>
-                          </div>
-                        )}
-
-                        <p
-                          style={{ fontSize: `${fontSize}px` }}
-                          className="whitespace-pre-wrap"
-                        >
-                          {renderRichContent(msg.content)}
-                        </p>
-
-                        {/* WhatsApp Timestamp + Double Check Read Receipt */}
-                        <div className="mt-1 flex items-center justify-end gap-1 text-[10px] font-mono tabular-nums text-[var(--text-muted)]">
-                          <span>{msg.timestamp}</span>
-                          {readReceipts && msg.readReceipt && (
-                            <CheckCheck
-                              aria-label={t('已保存到会话', 'Saved to session')}
-                              className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]"
-                            />
-                          )}
-                        </div>
-                      </div>
-
-                      {msg.reaction && (
-                        <button
-                          type="button"
-                          onClick={() => onToggleReaction(msg.id, msg.reaction!)}
-                          className="absolute -bottom-2.5 right-3 px-1.5 py-0.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[11px] shadow-sm cursor-pointer"
-                        >
-                          {msg.reaction}
-                        </button>
-                      )}
-                    </div>
-
-                    <UserAvatar
-                      account={account}
-                      size="sm"
-                      rounded="squircle"
-                      className="mb-0.5"
-                    />
-                  </div>
-                </div>
+                  msg={msg}
+                  fontSize={fontSize}
+                  readReceipts={readReceipts}
+                  account={account}
+                  renderedContent={renderRichContent(msg.content)}
+                  onSetReplyingTo={onSetReplyingTo}
+                  onToggleReaction={onToggleReaction}
+                />
               );
             }
 
