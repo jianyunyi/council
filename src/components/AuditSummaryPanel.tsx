@@ -60,7 +60,6 @@ interface AuditSummaryPanelProps {
   tasks: AuditTask[];
   events: AuditEvent[];
   maxCalls: number;
-  maxTokens: number;
   maxRounds: number;
 }
 
@@ -70,7 +69,6 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
   tasks,
   events,
   maxCalls,
-  maxTokens,
   maxRounds,
 }) => {
   const [selectedAction, setSelectedAction] = useState<string>('ALL');
@@ -151,7 +149,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
       `会话：总 ${summary.sharedCount + summary.directCount}（议事 ${summary.sharedCount}，已裁决 ${summary.approvedCount}，私聊 ${summary.directCount}）`,
       `消息：总 ${summary.totalMessages} 条（异常/失败 ${summary.failedMessages} 条）`,
       `累计消耗：请求 ${summary.totalCalls} 次，Tokens ${summary.totalTokens}`,
-      `单会话预算策略：请求=${formatCap(maxCalls)}，Tokens=${formatCap(maxTokens)}，轮次=${formatCap(maxRounds)}`,
+      `单会话预算策略：请求=${formatCap(maxCalls)}，轮次=${formatCap(maxRounds)}`,
       `任务交付：总 ${summary.totalTasks}（已合入 ${summary.mergedTasks}，已测试 ${summary.testedTasks}，已写入 ${summary.writtenTasks}），涉及文件 ${summary.touchedFilesCount} 个`,
       `工具调用审计：${summary.toolAuditCount} 次`,
       `审计事件链：${summary.totalEvents} 条，完整性=${summary.chainValid ? '完整' : `异常(${summary.chainBroken})`}，最新时间=${summary.latestAt}`,
@@ -228,7 +226,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
               {summary.totalCalls} 次 · {summary.totalTokens} tokens
             </div>
             <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
-              单会话上限：{formatCap(maxCalls)} 次 / {formatCap(maxTokens)} tokens
+              单会话上限：{formatCap(maxCalls)} 次 · {formatCap(maxRounds)} 轮
             </div>
           </div>
 

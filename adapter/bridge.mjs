@@ -529,10 +529,6 @@ export async function respond(q, send = emit, executeTool) {
       for (let round = 0; round < rounds; round++) {
         if (round) {
           compactStaleToolOutputs(body.messages, dialect, round);
-          const remaining = q.Limit - usage;
-          if (remaining <= 0) throw Error("已达到议事 token 预算上限");
-          if (dialect === "ollama") body.options.num_predict = remaining;
-          else body.max_tokens = remaining;
           forward({ AdditionalCall: true });
         }
         const response = await fetch(url, {
@@ -559,7 +555,6 @@ export async function respond(q, send = emit, executeTool) {
         if (!reply.calls.length) return send({ Done: true, Text: finalText, Usage: usage });
         if (!q.Tools || !executeTool) throw Error("模型请求了当前不可用的工具");
         if (round + 1 >= rounds) throw Error("已达到模型工具调用请求上限");
-        if (usage >= q.Limit) throw Error("已达到议事 token 预算上限");
         if (reply.calls.length > 4) throw Error("单轮工具调用数量超出限制");
         if (dialect === "anthropic") {
           body.messages.push({ role: "assistant", content: [ ...reply.content, ...reply.calls.map(call => ({ type: "tool_use", id: call.id, name: call.name, input: JSON.parse(call.arguments) })) ] });

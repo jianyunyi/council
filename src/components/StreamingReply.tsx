@@ -118,7 +118,7 @@ export const StreamingThinkingPill: React.FC<StreamingThinkingPillProps> = ({
 
       {toolCalls.length > 0 && (
         <div className="mt-2 min-w-[240px]">
-          <ToolCallStrip toolCalls={toolCalls} live compact />
+          <ToolCallStrip toolCalls={toolCalls} live embedded compact />
         </div>
       )}
 

@@ -436,15 +436,15 @@ func (a *App) handle(q Request) error {
 		a.save("角色授权", r.Name+" / "+r.Model)
 		return nil
 	case "settings":
-		if q.MaxCalls < 0 || q.MaxRounds < 0 || q.MaxTokens < 0 || (q.MaxTokens > 0 && q.MaxTokens < 128) {
-			return errors.New("预算无效（填 0 表示无限制，自定义 Token 上限须 ≥ 128）")
+		if q.MaxCalls < 0 || q.MaxRounds < 0 {
+			return errors.New("预算无效（请求数和轮次须 ≥ 0，填 0 表示无限制）")
 		}
 		if q.MaxRetries != nil && (*q.MaxRetries < 0 || *q.MaxRetries > 5) {
 			return errors.New("最大重试次数须在 0~5 之间")
 		}
 		w.MaxCalls = q.MaxCalls
 		w.MaxRounds = q.MaxRounds
-		w.MaxTokens = q.MaxTokens
+		w.MaxTokens = 0
 		if q.MaxRetries != nil {
 			w.MaxRetries = *q.MaxRetries
 		}

@@ -231,11 +231,11 @@ func TestLegacyBootstrapIssueDoesNotCreateVisibleSession(t *testing.T) {
 
 func TestRetryRechecksWorkspacePermissionsAndBudgetAfterSwitch(t *testing.T) {
 	gateway := failedGateway(t)
-	for _, guard := range []string{"read", "calls", "tokens", "rounds"} {
+	for _, guard := range []string{"read", "calls", "rounds"} {
 		t.Run(guard, func(t *testing.T) {
 			app := open(t.TempDir())
 			defer app.db.Close()
-			w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxTokens: 5000}
+			w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8}
 			app.Spaces = []*Workspace{w}
 			app.Base = gateway
 			for _, q := range []Request{{Op: "start", Text: "first"}, {Op: "step"}, {Op: "start", Text: "second"}} {
@@ -252,8 +252,6 @@ func TestRetryRechecksWorkspacePermissionsAndBudgetAfterSwitch(t *testing.T) {
 				w.Roles[0].Read = false
 			case "calls":
 				w.MaxCalls = 1
-			case "tokens":
-				first.Tokens = w.MaxTokens
 			case "rounds":
 				first.Round = w.MaxRounds + 1
 			}
@@ -282,11 +280,8 @@ func TestExecuteHonorsSessionBudgetAcrossRestart(t *testing.T) {
 	s.Approved = true
 	w.Tasks = []Task{{ID: "task", Issue: s.ID, Name: w.Roles[0].Name, Dir: t.TempDir(), Status: "isolated"}}
 	execute := Request{Op: "execute", ID: "task"}
-	s.Tokens = w.MaxTokens
-	if app.handle(execute) == nil || s.Calls != 0 || w.Tasks[0].Status != "isolated" {
-		t.Fatal("exhausted token budget did not stop execution")
-	}
-	s.Tokens = 0
+	// Large token count must NOT block execution since token budget limits were removed
+	s.Tokens = 999999
 	app.Base = failedGateway(t)
 	if app.handle(execute) == nil || s.Calls != 1 || w.Tasks[0].Status != "isolated" {
 		t.Fatal("a failed generation should consume one request")
@@ -432,11 +427,11 @@ func TestZeroBudgetMeansUnlimited(t *testing.T) {
 		MaxRetries: 1,
 	}
 	app.Spaces = []*Workspace{w}
-	if err := app.handle(Request{Op: "settings", MaxCalls: 0, MaxTokens: 0, MaxRounds: 0, Text: w.Exclude}); err != nil {
+	if err := app.handle(Request{Op: "settings", MaxCalls: 0, MaxRounds: 0, Text: w.Exclude}); err != nil {
 		t.Fatalf("expected 0 budget settings to succeed: %v", err)
 	}
-	if err := app.handle(Request{Op: "settings", MaxCalls: 1, MaxTokens: 64, MaxRounds: 1}); err == nil {
-		t.Fatal("expected positive token budget < 128 to be rejected")
+	if err := app.handle(Request{Op: "settings", MaxCalls: -1, MaxRounds: 1}); err == nil {
+		t.Fatal("expected negative budget to be rejected")
 	}
 	if err := app.handle(Request{Op: "start", Text: "unlimited budget"}); err != nil {
 		t.Fatal(err)

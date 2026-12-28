@@ -28,7 +28,7 @@ test("OpenAI sandbox tool calls roundtrip real results and count all request usa
       assert.equal(body.messages[2].tool_calls[0].function.name, "sandbox_status");
       assert.equal(body.messages[3].role, "tool");
       assert.deepEqual(JSON.parse(body.messages[3].content), { available: false, reason: "Docker Desktop 未启动" });
-      assert.equal(body.max_tokens, 90);
+      assert.equal(body.max_tokens, 100);
       res.end('data: {"choices":[{"delta":{"reasoning_content":"private","content":"Docker Desktop 未启动，测试未执行。"},"finish_reason":"stop"}],"usage":{"total_tokens":12}}\n\ndata: [DONE]\n\n');
     }
   });
@@ -38,6 +38,18 @@ test("OpenAI sandbox tool calls roundtrip real results and count all request usa
     return { available: false, reason: "Docker Desktop 未启动" };
   });
   assert.equal(requests.length, 2);
+  // High cumulative usage (> Limit) no longer aborts multi-round tool execution
+  const highUsage = await withGateway(t, (_body, res, round) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (round === 1) {
+      return res.end(JSON.stringify({ choices: [{ message: { tool_calls: [{ id: "u1", function: { name: "sandbox_status", arguments: "{}" } }] }, finish_reason: "tool_calls" }], usage: { total_tokens: 25000 } }));
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: "高消耗工具链正常完成" }, finish_reason: "stop" }], usage: { total_tokens: 5000 } }));
+  });
+  const highEvents = [];
+  await respond({ Base: highUsage.base, Tools: true, RoundLimit: 3, Limit: 10000, Stage: "对话" }, event => highEvents.push(event), async () => ({ available: false }));
+  assert.equal(highEvents.at(-1).Text, "高消耗工具链正常完成");
+  assert.equal(highEvents.at(-1).Usage, 30000);
   assert.equal(requests[0].tools.length, 11);
   assert.deepEqual(
     requests[0].tools.map((tool) => tool.function.name),

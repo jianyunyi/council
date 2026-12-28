@@ -64,7 +64,7 @@ func (a *App) create(q Request) error {
 	w := &Workspace{
 		Name: q.Text, Path: p, Branch: strings.TrimSpace(branch),
 		Description: strings.TrimSpace(q.Description), AccentHex: q.AccentHex,
-		Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 12, MaxTokens: 10000,
+		Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 12, MaxTokens: 0,
 		MaxRetries: 1,
 		Exclude: ".env,.env.*,**/*secret*,**/*credential*,**/*token*",
 	}
@@ -360,7 +360,7 @@ func (a *App) meeting(q Request) error {
 	if q.Op == "step" && (session.Approved || session.Step >= len(stages)) {
 		return errors.New("议事环节已结束")
 	}
-	if (w.MaxCalls > 0 && session.Calls >= w.MaxCalls) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) || (w.MaxTokens > 0 && session.Tokens >= w.MaxTokens) {
+	if (w.MaxCalls > 0 && session.Calls >= w.MaxCalls) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) {
 		if q.Op != "step" {
 			return errors.New("已达到议事预算上限")
 		}
@@ -475,9 +475,6 @@ func (a *App) meeting(q Request) error {
 	route := a.route(r)
 	session.Calls++
 	tokenLimit := 10000
-	if w.MaxTokens > 0 {
-		tokenLimit = min(10000, w.MaxTokens-session.Tokens)
-	}
 	answer, toolCalls, err := a.askWithTools(route, stage, request, contextOfForRequest(w, request), tokenLimit, q.TimeoutSec)
 	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated, ToolCalls: toolCalls}
 	if route.base == "" {

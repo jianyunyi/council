@@ -1062,9 +1062,7 @@ export default function Desktop() {
                   <span>
                     {connected.length ? connected.map((p) => p.name).join(" · ") : snapshot.Base ? "Gateway" : "离线演练"} · {activeSession?.Calls ?? 0}/
                     {w.MaxCalls === 0 ? "∞" : w.MaxCalls} ·{" "}
-                    {!activeSession ? `0/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}` : activeSession.UsageKnown
-                      ? `${activeSession.Tokens}/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`
-                      : `未知/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`} tokens
+                    {!activeSession ? "0" : activeSession.UsageKnown ? activeSession.Tokens : "未知"} tokens
                   </span>
                   <button onClick={() => setModal("audit")}>审计</button>
                   <button
@@ -1079,7 +1077,7 @@ export default function Desktop() {
                     messages.at(-1).Issue === activeSession?.ID &&
                     roles.some((r) => r.Read && r.Name === messages.at(-1).Who) && (
                       <button
-                        disabled={busy || (w.MaxCalls > 0 && activeSession.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && activeSession.Tokens >= w.MaxTokens)}
+                        disabled={busy || (w.MaxCalls > 0 && activeSession.Calls >= w.MaxCalls)}
                         onClick={() => {
                           speak(messages.at(-1).Who);
                           call("again", { Role: messages.at(-1).RetryRole });
@@ -1188,7 +1186,6 @@ export default function Desktop() {
                     messages.at(-1).Issue === activeSession?.ID &&
                     !busy &&
                     (w.MaxCalls === 0 || activeSession.Calls < w.MaxCalls) &&
-                    (w.MaxTokens === 0 || activeSession.Tokens < w.MaxTokens) &&
                     roles.some((r) => r.Read && r.Name === messages.at(-1).Who)
                       ? () => {
                           speak(messages.at(-1).Who);
@@ -1316,7 +1313,6 @@ export default function Desktop() {
               const data = new FormData(e.currentTarget);
               const res = await call("settings", {
                 MaxCalls: Number(data.get("MaxCalls")),
-                MaxTokens: Number(data.get("MaxTokens")),
                 MaxRounds: Number(data.get("MaxRounds")),
                 MaxRetries: Number(data.get("MaxRetries")),
                 AutoRetry: data.get("AutoRetry") === "on",
@@ -1360,7 +1356,6 @@ export default function Desktop() {
             </div>
             {[
               ["MaxCalls", "请求数（0 表示无限制）", 0, undefined],
-              ["MaxTokens", "Token 上限（0 表示无限制，自定义需 ≥ 128）", 0, undefined],
               ["MaxRounds", "轮次（0 表示无限制）", 0, undefined],
               ["MaxRetries", "最大重试次数", 0, 5],
             ].map(([k, label, minVal, maxVal]) => (
@@ -1396,7 +1391,6 @@ export default function Desktop() {
             tasks={tasks}
             events={events}
             maxCalls={w.MaxCalls}
-            maxTokens={w.MaxTokens}
             maxRounds={w.MaxRounds}
           />
         </Modal>

@@ -109,7 +109,7 @@ func (a *App) work(q Request) (resultErr error) {
 		if !r.Read {
 			return errors.New("角色缺少方案读取权限")
 		}
-		if (w.MaxCalls > 0 && session.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && session.Tokens >= w.MaxTokens) {
+		if w.MaxCalls > 0 && session.Calls >= w.MaxCalls {
 			return errors.New("已达到议事预算上限")
 		}
 		context := "已裁决方案：" + session.Decision + "\n任务：" + t.Title + "\n仅在该工作树创建或修改必要源码。"
@@ -122,9 +122,6 @@ func (a *App) work(q Request) (resultErr error) {
 		route := a.route(r)
 		t.Model = route.role.Model
 		execLimit := 4000
-		if w.MaxTokens > 0 {
-			execLimit = min(4000, w.MaxTokens-session.Tokens)
-		}
 		s, e := a.ask(route, "执行", t.Title, context, execLimit, q.TimeoutSec)
 		if e != nil {
 			return fmt.Errorf("AI 生成任务变更失败：%w", e)
