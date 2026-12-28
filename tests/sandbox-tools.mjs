@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { respond } from "../adapter/bridge.mjs";
+import { toReplyPreview } from "../src/replyPreview.mjs";
 
 async function withGateway(t, handler) {
   const requests = [];
@@ -37,10 +38,22 @@ test("OpenAI sandbox tool calls roundtrip real results and count all request usa
     return { available: false, reason: "Docker Desktop 未启动" };
   });
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].tools.length, 6);
+  assert.equal(requests[0].tools.length, 11);
   assert.deepEqual(
     requests[0].tools.map((tool) => tool.function.name),
-    ['sandbox_status', 'sandbox_request_tests', 'workspace_list', 'workspace_read', 'workspace_search', 'web_fetch']
+    [
+      'sandbox_status',
+      'sandbox_request_tests',
+      'workspace_list',
+      'workspace_read',
+      'workspace_search',
+      'web_fetch',
+      'browser_navigate',
+      'browser_snapshot',
+      'browser_click',
+      'browser_type',
+      'browser_scroll',
+    ]
   );
   assert.deepEqual(calls, [{ name: "sandbox_status", args: {} }]);
   assert.deepEqual(events.filter(event => event.ToolRound || event.AdditionalCall), [{ ToolRound: true, Usage: 10 }, { AdditionalCall: true }, { ToolRound: true, Usage: 12 }]);
@@ -95,4 +108,87 @@ test("unknown tools and request budget exhaustion never dispatch a tool", async 
     assert.equal(called, false);
     assert.equal(requests.length, 1);
   }
+});
+
+test("tool call progress events stream running and done states and map into reply preview", async t => {
+  const { base } = await withGateway(t, (_body, res, round) => {
+    res.setHeader("Content-Type", "application/json");
+    if (round === 1) {
+      return res.end(JSON.stringify({
+        choices: [{
+          message: {
+            tool_calls: [{
+              id: "call-read-1",
+              function: { name: "workspace_read", arguments: JSON.stringify({ path: "engine/main.go", start_line: 1, end_line: 20 }) },
+            }],
+          },
+          finish_reason: "tool_calls",
+        }],
+        usage: { total_tokens: 10 },
+      }));
+    }
+    res.end(JSON.stringify({
+      choices: [{ message: { content: "已核对 main.go" }, finish_reason: "stop" }],
+      usage: { total_tokens: 15 },
+    }));
+  });
+  const events = [];
+  await respond(
+    { Base: base, Tools: true, RoundLimit: 3, Limit: 200, Stage: "对话" },
+    event => events.push(event),
+    async () => ({ path: "engine/main.go", content: "package main" })
+  );
+  const toolEvents = events.filter(e => e.ToolCall).map(e => e.ToolCall);
+  assert.equal(toolEvents.length, 2);
+  assert.deepEqual(
+    toolEvents.map(e => [e.id, e.name, e.status, e.summary]),
+    [
+      ["call-read-1", "workspace_read", "running", "engine/main.go:1-20"],
+      ["call-read-1", "workspace_read", "done", "engine/main.go:1-20"],
+    ]
+  );
+  const preview = toReplyPreview({
+    Who: "DeepSeek",
+    Model: "deepseek-chat",
+    Stage: "提案",
+    Mode: "live",
+    Text: "已核对 main.go",
+    ToolCalls: [toolEvents[1]],
+  }, true);
+  assert.equal(preview.toolCalls.length, 1);
+  assert.equal(preview.toolCalls[0].name, "workspace_read");
+  assert.match(preview.stepsSummary, /1/);
+  assert.ok(preview.steps.some(step => step.label.includes("workspace_read")));
+});
+
+test("multi-round bulky tool outputs collapse in later rounds while stripping internal metadata", async t => {
+  const largeContent = "line\n".repeat(300);
+  const { requests, base } = await withGateway(t, (body, res, round) => {
+    res.setHeader("Content-Type", "application/json");
+    if (round === 1) {
+      return res.end(JSON.stringify({
+        choices: [{ message: { tool_calls: [{ id: "r1", function: { name: "workspace_read", arguments: JSON.stringify({ path: "a.go" }) } }] }, finish_reason: "tool_calls" }],
+        usage: { total_tokens: 10 },
+      }));
+    }
+    if (round === 2) {
+      assert.ok(body.messages[3].content.length > 600);
+      assert.equal(body.messages[3]._round, undefined);
+      return res.end(JSON.stringify({
+        choices: [{ message: { tool_calls: [{ id: "r2", function: { name: "workspace_list", arguments: "{}" } }] }, finish_reason: "tool_calls" }],
+        usage: { total_tokens: 10 },
+      }));
+    }
+    // Round 3: round 1 bulky output is now >= 2 rounds old and should be collapsed
+    const collapsed = JSON.parse(body.messages[3].content);
+    assert.equal(collapsed.collapsed, true);
+    assert.equal(collapsed.tool, "workspace_read");
+    res.end(JSON.stringify({ choices: [{ message: { content: "完成检查" }, finish_reason: "stop" }], usage: { total_tokens: 10 } }));
+  });
+  const events = [];
+  await respond({ Base: base, Tools: true, RoundLimit: 4, Limit: 500 }, e => events.push(e), async name =>
+    name === "workspace_read" ? { path: "a.go", content: largeContent } : { files: ["a.go"] }
+  );
+  assert.equal(requests.length, 3);
+  assert.equal(events.at(-1).Text, "完成检查");
 });

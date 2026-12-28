@@ -21,14 +21,22 @@ type Role struct {
 	Name, Model, Duty, Skill, Scope string
 	Read, Write, Run, Commit, Share bool
 }
+type ToolTrace struct {
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
 type Message struct {
 	Who, Model, Stage, Text, At, Issue, Mode string
 	Failed, Retryable                        bool
 	RetryRole                                int
-	Error                                    string `json:",omitempty"`
-	Attempts, MaxRetries                     int    `json:",omitempty"`
-	ReplyTo                                  string `json:",omitempty"`
-	Delegated                                bool   `json:",omitempty"`
+	Error                                    string      `json:",omitempty"`
+	Attempts, MaxRetries                     int         `json:",omitempty"`
+	ReplyTo                                  string      `json:",omitempty"`
+	Delegated                                bool        `json:",omitempty"`
+	ToolCalls                                []ToolTrace `json:",omitempty"`
 }
 type Event struct{ At, Issue, Action, Detail, Prev, Hash string }
 type Session struct {
@@ -59,6 +67,7 @@ type Workspace struct {
 	MaxCalls, MaxTokens, MaxRounds int
 	MaxRetries                     int
 	AutoRetry                      bool
+	ContextMode                    string `json:",omitempty"`
 	Files                          []string
 }
 
@@ -201,6 +210,7 @@ type App struct {
 	db        *sql.DB
 	home, key string
 	send      func(string)
+	sendTool  func(ToolTrace)
 	preview   string
 }
 
@@ -218,6 +228,7 @@ type Request struct {
 	MaxRetries                           *int
 	AutoRetry                            *bool
 	Branch, Description, AccentHex       string
+	ContextMode                          string
 	Seats                                []int
 	Op, Path, Text, ID, Base, Key        string
 	Role, MaxRounds, MaxCalls, MaxTokens int
@@ -425,8 +436,8 @@ func (a *App) handle(q Request) error {
 		a.save("角色授权", r.Name+" / "+r.Model)
 		return nil
 	case "settings":
-		if q.MaxCalls < 1 || q.MaxRounds < 1 || q.MaxTokens < 128 {
-			return errors.New("预算无效")
+		if q.MaxCalls < 0 || q.MaxRounds < 0 || q.MaxTokens < 0 || (q.MaxTokens > 0 && q.MaxTokens < 128) {
+			return errors.New("预算无效（填 0 表示无限制，自定义 Token 上限须 ≥ 128）")
 		}
 		if q.MaxRetries != nil && (*q.MaxRetries < 0 || *q.MaxRetries > 5) {
 			return errors.New("最大重试次数须在 0~5 之间")
@@ -439,6 +450,14 @@ func (a *App) handle(q Request) error {
 		}
 		if q.AutoRetry != nil {
 			w.AutoRetry = *q.AutoRetry
+		}
+		if mode := strings.TrimSpace(q.ContextMode); mode != "" {
+			switch mode {
+			case "summary", "last_only", "full":
+				w.ContextMode = mode
+			default:
+				return errors.New("上下文模式无效（支持 summary / last_only / full）")
+			}
 		}
 		w.Exclude = q.Text
 		a.save("议事设置", "")
@@ -469,7 +488,7 @@ func (a *App) handle(q Request) error {
 		w.ActiveSessionID = session.ID
 		a.save("提出议题", hash(q.Text))
 		return nil
-	case "step", "chat", "note", "mention", "again", "approve":
+	case "step", "chat", "note", "mention", "relay", "again", "approve":
 		return a.meeting(q)
 	default:
 		if s := w.ActiveSession(); s != nil && s.Direct {
@@ -488,6 +507,7 @@ func main() {
 	defer a.db.Close()
 	enc := json.NewEncoder(os.Stdout)
 	a.send = func(s string) { enc.Encode(map[string]string{"Delta": s}) }
+	a.sendTool = func(tc ToolTrace) { enc.Encode(map[string]any{"ToolCall": tc}) }
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 4<<20)
 	for in.Scan() {

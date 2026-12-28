@@ -26,10 +26,12 @@ import {
   DeliberationMessage,
   MessageReplyRef,
   SkillCommand,
+  ToolCallTrace,
   UserWorkspace,
   WorkspaceView,
 } from '../types/council';
 import { ModelBadgeIcon } from './ModelIcons';
+import { ToolCallStrip } from './ToolCallStrip';
 import { UserAvatar } from './UserAvatar';
 import { UserAccount } from '../types/settings';
 import { motion } from 'framer-motion';
@@ -81,6 +83,14 @@ interface DeliberationViewProps {
   isStreaming: boolean;
   streamingStepIndex: number;
   streamingAgentId?: string | null;
+  liveToolCalls?: ToolCallTrace[];
+  relayProgress?: {
+    current: number;
+    total: number;
+    agentHandle: string;
+    agentName: string;
+  } | null;
+  onStopRelay?: () => void;
   queuedPrompts: string[];
   replyingTo: MessageReplyRef | null;
   onSetReplyingTo: (ref: MessageReplyRef | null) => void;
@@ -254,6 +264,14 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
             {msg.replyTo.preview}
           </div>
         </div>
+      )}
+
+      {msg.toolCalls && msg.toolCalls.length > 0 && (
+        <ToolCallStrip
+          toolCalls={msg.toolCalls}
+          live={Boolean(msg.liveStreaming)}
+          compact={compact}
+        />
       )}
 
       {!errorMeta && (
@@ -742,6 +760,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   isStreaming,
   streamingStepIndex,
   streamingAgentId,
+  liveToolCalls = [],
+  relayProgress = null,
+  onStopRelay,
   queuedPrompts,
   replyingTo,
   onSetReplyingTo,
@@ -803,7 +824,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
   useEffect(() => {
     const last = messages.at(-1);
     streamEndRef.current?.scrollIntoView({ behavior: last?.liveStreaming || last?.pending ? 'instant' : 'smooth' });
-  }, [messages.length, isStreaming, streamingStepIndex, messages.at(-1)?.liveStreaming && messages.at(-1)?.content]);
+  }, [messages.length, isStreaming, streamingStepIndex, liveToolCalls.length, messages.at(-1)?.liveStreaming && messages.at(-1)?.content]);
 
   const toggleSteps = (msgId: string) => {
     setExpandedSteps((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
@@ -1323,11 +1344,16 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
 
               <div className="min-w-0 max-w-[90%]">
                 <StreamingThinkingPill
-                  label={t('等待席位回复', 'Waiting for response')}
+                  label={
+                    liveToolCalls.some((tc) => tc.status === 'running')
+                      ? t('正在调用工具', 'Using tools')
+                      : t('等待席位回复', 'Waiting for response')
+                  }
                   agentHandle={typingAgent.handle}
                   steps={[t('已发起议事请求', 'Requested a response')]}
                   activeStepIndex={streamingStepIndex}
                   showSteps={streamImplicitSteps}
+                  toolCalls={liveToolCalls}
                 />
               </div>
             </div>
@@ -1382,6 +1408,26 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
+          )}
+
+          {relayProgress && (
+            <div className="mb-2 px-3 py-1.5 rounded-xl bg-teal-500/[0.08] dark:bg-[#00C29F]/10 border border-teal-500/25 flex items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--text-secondary)] truncate">
+                {t(
+                  `AI 顺序接力回答中 (${relayProgress.current}/${relayProgress.total}) · 当前 ${relayProgress.agentHandle}`,
+                  `Sequential AI reply (${relayProgress.current}/${relayProgress.total}) · ${relayProgress.agentHandle}`
+                )}
+              </span>
+              {onStopRelay && (
+                <button
+                  type="button"
+                  onClick={onStopRelay}
+                  className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                >
+                  {t('停止后续', 'Stop chain')}
+                </button>
+              )}
             </div>
           )}
 

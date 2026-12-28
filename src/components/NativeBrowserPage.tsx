@@ -15,11 +15,12 @@ interface Props {
   reload: number;
   covered: boolean;
   active?: boolean;
+  fixedLabel?: string;
   onPage: (event: PageEvent) => void;
 }
 
 export function NativeBrowserPage(props: Props) {
-  const { active = true } = props;
+  const { active = true, fixedLabel } = props;
   const area = useRef<HTMLDivElement>(null);
   const current = useRef(props);
   const layout = useRef(() => {});
@@ -33,7 +34,7 @@ export function NativeBrowserPage(props: Props) {
   useEffect(() => {
     if (!native) return;
     const element = area.current!;
-    const label = 'browser-' + crypto.randomUUID();
+    const label = fixedLabel || 'browser-' + crypto.randomUUID();
     let disposed = false;
     let opened = false;
     let shown = false;
@@ -155,7 +156,7 @@ export function NativeBrowserPage(props: Props) {
         if (opened) await command('close');
       });
     };
-  }, [native]);
+  }, [native, fixedLabel]);
 
   if (!native) {
     return (

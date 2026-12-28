@@ -118,6 +118,14 @@ export interface AgentDelegatedFrom {
   task: string;
 }
 
+export interface ToolCallTrace {
+  id?: string;
+  name: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  error?: string;
+}
+
 export interface DeliberationMessage {
   id: string;
   channelId: string;
@@ -135,6 +143,7 @@ export interface DeliberationMessage {
   stepsSummary?: string;
   workedFor?: string;
   steps?: StepItem[];
+  toolCalls?: ToolCallTrace[];
   codeChange?: InlineCodeChange;
   artifact?: ArtifactCardData;
   approval?: ApprovalCardData;

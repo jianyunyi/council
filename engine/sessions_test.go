@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -415,5 +418,175 @@ func TestConfigurableMaxRetriesAndUpstreamErrorReason(t *testing.T) {
 	}
 	if err := app.handle(Request{Op: "again", Role: 0}); err == nil {
 		t.Fatal("expected retry beyond MaxRetries to be rejected")
+	}
+}
+
+func TestZeroBudgetMeansUnlimited(t *testing.T) {
+	app := open(t.TempDir())
+	defer app.db.Close()
+	w := &Workspace{
+		Roles:      append([]Role(nil), defaultRoles...),
+		MaxRounds:  3,
+		MaxCalls:   8,
+		MaxTokens:  5000,
+		MaxRetries: 1,
+	}
+	app.Spaces = []*Workspace{w}
+	if err := app.handle(Request{Op: "settings", MaxCalls: 0, MaxTokens: 0, MaxRounds: 0, Text: w.Exclude}); err != nil {
+		t.Fatalf("expected 0 budget settings to succeed: %v", err)
+	}
+	if err := app.handle(Request{Op: "settings", MaxCalls: 1, MaxTokens: 64, MaxRounds: 1}); err == nil {
+		t.Fatal("expected positive token budget < 128 to be rejected")
+	}
+	if err := app.handle(Request{Op: "start", Text: "unlimited budget"}); err != nil {
+		t.Fatal(err)
+	}
+	s := w.ActiveSession()
+	s.Calls = 100
+	s.Tokens = 999999
+	s.Round = 20
+	if err := app.handle(Request{Op: "step"}); err != nil {
+		t.Fatalf("expected unlimited budget to allow stepping: %v", err)
+	}
+	if len(s.Messages) < 2 || s.Messages[len(s.Messages)-1].Failed {
+		t.Fatalf("unexpected failed message under unlimited budget: %+v", s.Messages)
+	}
+	s.Approved = true
+	w.Roles[0].Write, w.Roles[0].Run = true, true
+	w.Tasks = []Task{{ID: "t0", Issue: s.ID, Name: w.Roles[0].Name, Dir: t.TempDir(), Status: "isolated"}}
+	if err := app.handle(Request{Op: "execute", ID: "t0"}); err != nil {
+		t.Fatalf("expected unlimited budget to allow task execution: %v", err)
+	}
+}
+
+func TestSequentialRelayAndToolTracePersistence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string
+			Messages []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		// Round 1 for DeepSeek: request workspace_list tool, then finish with answer
+		if body.Model == "deepseek-chat" && len(body.Messages) == 2 {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"tool_calls":[{"id":"tc-list","function":{"name":"workspace_list","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":12}}`)
+			return
+		}
+		if body.Model == "deepseek-chat" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"DeepSeek 先排查了目录结构"},"finish_reason":"stop"}],"usage":{"total_tokens":18}}`)
+			return
+		}
+		// GPT (relay #2) must see DeepSeek's response in Context without duplicating the user's request text
+		var userMsg struct{ Role, Content string }
+		var prompt struct{ Workspace, Context, Request string }
+		if err := json.Unmarshal(body.Messages[1], &userMsg); err != nil || json.Unmarshal([]byte(userMsg.Content), &prompt) != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt.Context, "DeepSeek 先排查了目录结构") || prompt.Request != "请补充并发方案" || strings.Contains(prompt.Context, "请补充并发方案") {
+			t.Fatalf("expected deduplicated sequential relay context with DeepSeek reply and no duplicate user prompt, got: %+v", prompt)
+		}
+		if !strings.Contains(prompt.Workspace, "文件索引已由前序上下文提供") {
+			t.Fatalf("expected second AI in session to receive brief workspace summary, got: %q", prompt.Workspace)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"GPT 基于 DeepSeek 的结论补充锁优化"},"finish_reason":"stop"}],"usage":{"total_tokens":20}}`)
+	}))
+	defer srv.Close()
+
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("council test"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("git", "-C", repo, "init"); err != nil {
+		t.Fatal(err)
+	}
+	app := open(t.TempDir())
+	defer app.db.Close()
+	var liveTools []ToolTrace
+	app.send = func(string) {}
+	app.sendTool = func(tc ToolTrace) { liveTools = append(liveTools, tc) }
+	if err := app.handle(Request{Op: "create", Path: repo, Text: "relay-test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.handle(Request{Op: "gateway", Base: srv.URL + "/v1", Key: "local-test-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.handle(Request{Op: "start", Text: "初始议题"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.handle(Request{Op: "chat", Text: "请补充并发方案"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.handle(Request{Op: "relay", Role: 0, Text: "请补充并发方案"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.handle(Request{Op: "relay", Role: 1, Text: "请补充并发方案"}); err != nil {
+		t.Fatal(err)
+	}
+	s := app.w().ActiveSession()
+	if len(s.Messages) != 4 {
+		t.Fatalf("expected 1 topic + 1 chat + 2 sequential relay messages without duplicating user prompt, got %d: %+v", len(s.Messages), s.Messages)
+	}
+	if len(liveTools) < 2 || liveTools[0].Name != "workspace_list" || liveTools[0].Status != "running" || liveTools[len(liveTools)-1].Status != "done" {
+		t.Fatalf("unexpected live tool events: %+v", liveTools)
+	}
+	if len(s.Messages[2].ToolCalls) != 1 || s.Messages[2].ToolCalls[0].Name != "workspace_list" || s.Messages[2].ToolCalls[0].Status != "done" {
+		t.Fatalf("expected persisted ToolCalls on message, got: %+v", s.Messages[2].ToolCalls)
+	}
+	if !strings.Contains(s.Messages[3].Text, "GPT 基于 DeepSeek") {
+		t.Fatalf("unexpected GPT relay output: %+v", s.Messages[3])
+	}
+}
+
+func TestContextModesSummaryLastOnlyAndFull(t *testing.T) {
+	app := open(t.TempDir())
+	defer app.db.Close()
+	w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxTokens: 5000}
+	app.Spaces = []*Workspace{w}
+	if err := app.handle(Request{Op: "settings", MaxCalls: 8, MaxTokens: 5000, MaxRounds: 3, ContextMode: "bad-mode"}); err == nil {
+		t.Fatal("expected invalid ContextMode to be rejected")
+	}
+	longA1 := "结论：使用分片锁。\n" + strings.Repeat("详细推演内容非常冗长。", 60)
+	longA2 := "结论：GPT 建议补齐降级路径。"
+	s := Session{
+		ID: "s1", Topic: "并发设计议题", Round: 1, UsageKnown: true,
+		Messages: []Message{
+			{Who: "我", Stage: "议题", Text: "并发设计议题", At: "t1", Issue: "s1"},
+			{Who: "DeepSeek", Stage: "提案", Text: longA1, At: "t2", Issue: "s1"},
+			{Who: "GPT", Stage: "质询", Text: longA2, At: "t3", Issue: "s1"},
+			{Who: "我", Stage: "补充意见", Text: "新的追问", At: "t4", Issue: "s1"},
+		},
+	}
+	w.Sessions = []Session{s}
+	w.ActiveSessionID = "s1"
+
+	// 1. Default/summary: compresses earlier AI (DeepSeek) with [摘要], keeps last AI (GPT), deduplicates "新的追问"
+	if err := app.handle(Request{Op: "settings", MaxCalls: 8, MaxTokens: 5000, MaxRounds: 3, ContextMode: "summary"}); err != nil {
+		t.Fatal(err)
+	}
+	summaryCtx := contextOfForRequest(w, "新的追问")
+	if !strings.Contains(summaryCtx, "并发设计议题") || !strings.Contains(summaryCtx, "…[摘要]") || !strings.Contains(summaryCtx, longA2) || strings.Contains(summaryCtx, "新的追问") {
+		t.Fatalf("unexpected summary context: %q", summaryCtx)
+	}
+
+	// 2. last_only: keeps topic and last AI only, omits earlier DeepSeek message
+	if err := app.handle(Request{Op: "settings", MaxCalls: 8, MaxTokens: 5000, MaxRounds: 3, ContextMode: "last_only"}); err != nil {
+		t.Fatal(err)
+	}
+	lastCtx := contextOfForRequest(w, "新的追问")
+	if !strings.Contains(lastCtx, "并发设计议题") || strings.Contains(lastCtx, "分片锁") || !strings.Contains(lastCtx, longA2) || strings.Contains(lastCtx, "新的追问") {
+		t.Fatalf("unexpected last_only context: %q", lastCtx)
+	}
+
+	// 3. full: keeps full earlier AI text, still deduplicates current request
+	if err := app.handle(Request{Op: "settings", MaxCalls: 8, MaxTokens: 5000, MaxRounds: 3, ContextMode: "full"}); err != nil {
+		t.Fatal(err)
+	}
+	fullCtx := contextOfForRequest(w, "新的追问")
+	if !strings.Contains(fullCtx, longA1) || !strings.Contains(fullCtx, longA2) || strings.Contains(fullCtx, "新的追问") {
+		t.Fatalf("unexpected full context: %q", fullCtx)
 	}
 }

@@ -21,6 +21,8 @@ import {
   Copy,
   Check,
   AlertCircle,
+  Bot,
+  ChevronDown,
 } from 'lucide-react';
 import { AgentMember } from '../types/council';
 import { ModelBadgeIcon } from './ModelIcons';
@@ -33,6 +35,17 @@ interface BrowserTab {
   url: string;
   history: string[];
   historyIndex: number;
+  fixedLabel?: string;
+}
+
+export interface AiBrowserStep {
+  id: string;
+  label?: string;
+  action: string;
+  detail: string;
+  url: string;
+  title?: string;
+  at: string;
 }
 
 interface BrowserBookmark {
@@ -46,6 +59,9 @@ interface BrowserViewProps {
   agents: AgentMember[];
   covered?: boolean;
   openUrlRequest?: { url: string; nonce: number } | null;
+  aiBrowserActive?: boolean;
+  aiBrowserSteps?: AiBrowserStep[];
+  onTakeoverAiBrowser?: () => void;
   onSendToChat: (url: string, title: string) => void;
   onOpenSandbox: (agentId: string) => void;
 }
@@ -152,6 +168,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   agents,
   covered = false,
   openUrlRequest,
+  aiBrowserActive = false,
+  aiBrowserSteps = [],
+  onTakeoverAiBrowser,
   onSendToChat,
   onOpenSandbox,
 }) => {
@@ -172,6 +191,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const [reloadByTab, setReloadByTab] = useState<Record<string, number>>({});
   const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [aiLogOpen, setAiLogOpen] = useState(false);
+  const aiControlActive = aiBrowserActive;
+  const aiSteps = aiBrowserSteps;
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => {
     try {
       const saved = window.localStorage.getItem(BOOKMARKS_KEY);
@@ -243,6 +265,44 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       // Ignore storage error
     }
   }, [bookmarks]);
+
+  const lastSyncedAiStepRef = useRef<string>('');
+  useEffect(() => {
+    const latest = aiSteps.at(-1);
+    if (!latest || latest.id === lastSyncedAiStepRef.current) return;
+    lastSyncedAiStepRef.current = latest.id;
+    const nextUrl = latest.url || '';
+    if (!nextUrl) return;
+    const targetLabel = latest.label || 'browser-ai';
+    const nextTitle = latest.title || deriveTitleFromUrl(nextUrl, agents);
+    setTabs((prev) => {
+      const aiTab = prev.find((t) => t.fixedLabel === targetLabel || t.id === 'tab-ai');
+      if (aiTab) {
+        return prev.map((t) => {
+          if (t.id !== aiTab.id) return t;
+          const history = t.url === nextUrl ? t.history : [...t.history.slice(0, t.historyIndex + 1), nextUrl];
+          return { ...t, url: nextUrl, title: nextTitle, history, historyIndex: history.length - 1 };
+        });
+      }
+      if (targetLabel === 'browser-ai') {
+        return [
+          ...prev,
+          {
+            id: 'tab-ai',
+            fixedLabel: 'browser-ai',
+            title: nextTitle,
+            url: nextUrl,
+            history: [nextUrl],
+            historyIndex: 0,
+          },
+        ];
+      }
+      return prev;
+    });
+    if (targetLabel === 'browser-ai') {
+      setActiveTabId('tab-ai');
+    }
+  }, [aiSteps, agents]);
 
   const navigateActiveTab = (rawUrl: string) => {
     const result = normalizeUrl(rawUrl);
@@ -805,14 +865,59 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                 className={isTabActive ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
               >
                 <div className="shrink-0 px-3 py-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                  <span>独立网页视图 · 网页无法读取 Council 工作区</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span>独立网页视图 · 网页无法读取 Council 工作区</span>
+                    {(aiControlActive || tab.fixedLabel === 'browser-ai') && aiSteps.length > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-teal-500/12 text-teal-700 dark:text-[#00C29F] font-medium">
+                        <span className={`w-1.5 h-1.5 rounded-full bg-teal-500 dark:bg-[#00C29F] ${aiControlActive ? 'animate-pulse' : ''}`} />
+                        <Bot className="w-3 h-3" />
+                        <span className="truncate max-w-[260px]">
+                          {aiControlActive ? 'AI 接管视图' : 'AI 操作记录'} · {aiSteps.at(-1)?.detail}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  {aiSteps.length > 0 && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setAiLogOpen((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <span>操作轨迹 ({aiSteps.length})</span>
+                        <ChevronDown className={`w-3 h-3 transition-transform ${aiLogOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                      {aiControlActive && (
+                        <button
+                          type="button"
+                          onClick={() => onTakeoverAiBrowser?.()}
+                          className="px-2 py-0.5 rounded bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] font-medium cursor-pointer"
+                        >
+                          接管控制
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
+                {aiLogOpen && aiSteps.length > 0 && (
+                  <div className="shrink-0 max-h-28 overflow-y-auto px-3 py-2 bg-[var(--surface-card)] border-b border-[var(--border-hairline)] space-y-1 text-[11px]">
+                    {[...aiSteps].reverse().map((step) => (
+                      <div key={step.id} className="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
+                        <span className="truncate">
+                          <strong className="font-mono text-teal-700 dark:text-[#00C29F]">{step.action}</strong> · {step.detail}
+                        </span>
+                        <span className="font-mono tabular-nums text-[10px] text-[var(--text-muted)] shrink-0">{step.at}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="flex-1 min-h-0 mx-2 mb-2">
                   <div className={`h-full bg-white dark:bg-zinc-950 ${viewportWidthClass}`}>
                     <NativeBrowserPage
                       url={tab.url}
                       reload={reloadByTab[tab.id] ?? 0}
                       active={isTabActive}
+                      fixedLabel={tab.fixedLabel}
                       covered={covered || !isTabActive}
                       onPage={({ kind, url, title }) => {
                         if (kind === 'started') {
