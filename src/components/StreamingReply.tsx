@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { ScrambleText } from './ScrambleText';
+import { ToolCallStrip } from './ToolCallStrip';
+import { ToolCallTrace } from '../types/council';
 
 // Track live messages that already finished their streaming reveal so switching views won't replay them
 const completedStreamIds = new Set<string>();
@@ -82,6 +84,7 @@ interface StreamingThinkingPillProps {
   steps?: string[];
   activeStepIndex?: number;
   showSteps?: boolean;
+  toolCalls?: ToolCallTrace[];
 }
 
 export const StreamingThinkingPill: React.FC<StreamingThinkingPillProps> = ({
@@ -90,6 +93,7 @@ export const StreamingThinkingPill: React.FC<StreamingThinkingPillProps> = ({
   steps = [],
   activeStepIndex = 0,
   showSteps = true,
+  toolCalls = [],
 }) => {
   const visibleSteps = showSteps ? steps.slice(0, activeStepIndex + 1) : [];
 
@@ -111,6 +115,12 @@ export const StreamingThinkingPill: React.FC<StreamingThinkingPillProps> = ({
           </span>
         )}
       </div>
+
+      {toolCalls.length > 0 && (
+        <div className="mt-2 min-w-[240px]">
+          <ToolCallStrip toolCalls={toolCalls} live compact />
+        </div>
+      )}
 
       {visibleSteps.length > 0 && (
         <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-1.5">

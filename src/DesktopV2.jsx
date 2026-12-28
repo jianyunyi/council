@@ -129,6 +129,10 @@ export default function Desktop() {
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
+  const [liveToolCalls, setLiveToolCalls] = useState([]);
+  const [relayProgress, setRelayProgress] = useState(null);
+  const stopRelayRef = useRef(false);
+  const relayingRef = useRef(false);
   const [startupError, setStartupError] = useState("");
   const [text, setText] = useState("");
   const [modal, setModal] = useState("");
@@ -162,6 +166,7 @@ export default function Desktop() {
       return DEFAULT_SETTINGS;
     }
   });
+  const [contextModeDraft, setContextModeDraft] = useState("summary");
   const { toasts, push: pushToast, dismiss: dismissToast } = useToastStack();
   const { sizes, resizePane, resizing, stopResizing } = usePaneSizes();
   const [queue, setQueue] = useState([]);
@@ -243,6 +248,7 @@ export default function Desktop() {
   useEffect(() => {
     let alive = true;
     let stopListening;
+    let stopToolListening;
     let stopBrowserListening;
     (async () => {
       try {
@@ -250,6 +256,19 @@ export default function Desktop() {
         stopListening = await listen("engine-delta", (event) => {
           if (alive)
             setStream((current) => current + (event.payload?.text ?? ""));
+        }, { target: { kind: "Webview", label: "main" } });
+        stopToolListening = await listen("engine-tool", (event) => {
+          const tc = event.payload;
+          if (!alive || !tc?.name) return;
+          setLiveToolCalls((prev) => {
+            const idx = tc.id ? prev.findIndex((item) => item.id === tc.id) : -1;
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = { ...next[idx], ...tc };
+              return next;
+            }
+            return [...prev, tc];
+          });
         }, { target: { kind: "Webview", label: "main" } });
         stopBrowserListening = await listen("browser-ai-event", ({ payload }) => {
           if (!alive || !payload) return;
@@ -287,6 +306,7 @@ export default function Desktop() {
     return () => {
       alive = false;
       stopListening?.();
+      stopToolListening?.();
       stopBrowserListening?.();
     };
   }, []);
@@ -316,9 +336,10 @@ export default function Desktop() {
     setBusy(true);
     setBusyLabel(label);
     setStream("");
+    setLiveToolCalls([]);
     try {
       const response = await invoke("engine_request", {
-        request: { Op, ...fields, ...(["step", "again", "mention", "execute", "models", "provider-models"].includes(Op) ? {TimeoutSec: settings.requestTimeoutSec} : {}) },
+        request: { Op, ...fields, ...(["step", "again", "mention", "relay", "execute", "models", "provider-models"].includes(Op) ? {TimeoutSec: settings.requestTimeoutSec} : {}) },
       });
       if (response.State) acceptState(response);
       if (response.Error) notifyError(response.Error);
@@ -331,6 +352,7 @@ export default function Desktop() {
       pending.current = false;
       setBusy(false);
       setBusyLabel("");
+      setLiveToolCalls([]);
     }
   };
 
@@ -407,12 +429,12 @@ export default function Desktop() {
   };
 
   useEffect(() => {
-    if (busy || !queue.length || !workspace) return;
+    if (busy || relayingRef.current || !queue.length || !workspace) return;
     const next = queue.find((item) => item.session === activeSession?.ID && item.workspace === workspace.Path);
     if (!next) return;
     setQueue((items) => items.filter((item) => item !== next));
     void submitPrompt(next);
-  }, [busy, queue, workspace, activeSession]);
+  }, [busy, relayProgress, queue, workspace, activeSession]);
 
   if (!snapshot)
     return (
@@ -661,9 +683,9 @@ export default function Desktop() {
       replyTo: outgoing.reply,
       pending: true,
     });
-  const streaming = busy && ["step", "mention", "again"].includes(busyLabel);
+  const streaming = busy && ["step", "mention", "relay", "again"].includes(busyLabel);
   const speaker = agents.find((a) => a.name === speaking);
-  if (streaming && stream)
+  if (streaming && (stream || liveToolCalls.length > 0))
     displayMessages.push({
       id: "stream",
       channelId: activeSession.ID,
@@ -673,19 +695,29 @@ export default function Desktop() {
       senderHandle: "@" + speaking.toLowerCase(),
       phase: activePhase,
       content: stream,
+      toolCalls: liveToolCalls,
       timestamp: "…",
       liveStreaming: true,
     });
   const send = (value) => {
-    if (pending.current && !streaming) {
+    if (pending.current && !streaming && !relayingRef.current) {
       queueMicrotask(() => setText(value));
       notifyError("请等待当前操作完成后再发送");
       return;
     }
-    const item = { value, model, reply, queued: pending.current, session: activeSession?.ID, workspace: w.Path };
+    const item = { value, model, reply, queued: pending.current || relayingRef.current, session: activeSession?.ID, workspace: w.Path };
     quote(null);
     if (item.queued) setQueue((items) => [...items, item]);
     else void submitPrompt(item);
+  };
+  const sessionSeatsFromState = (stateSnapshot, workspacePath, sessionId) => {
+    const space = stateSnapshot?.Spaces?.find((s) => s.Path === workspacePath);
+    const sess = space?.Sessions?.find((s) => s.ID === sessionId);
+    if (!space || !sess) return { space, sess, seatIndices: [] };
+    const seatIndices = sess.Seats?.length
+      ? sess.Seats.filter((idx) => space.Roles?.[idx]?.Read)
+      : (space.Roles || []).map((r, idx) => (r.Read ? idx : -1)).filter((idx) => idx >= 0);
+    return { space, sess, seatIndices };
   };
   async function submitPrompt({ value, model, reply }) {
     const fresh = !activeSession?.Topic;
@@ -714,6 +746,71 @@ export default function Desktop() {
     if (!res || res.Error) {
       setText((draft) => [draft, value].filter(Boolean).join("\n"));
       if (reply) quote(reply);
+      return;
+    }
+
+    // Targeted fresh topic (@Agent or single selected model): run that seat immediately
+    if (fresh && target) {
+      speak(target.name);
+      await call("step", { Role: -1 });
+      return;
+    }
+
+    // Default sequential AI chain when user did not @mention anyone (and not in DM)
+    if (!target && !activeSession?.Direct) {
+      const targetSpacePath = res.State?.Spaces?.[res.State?.Current]?.Path ?? w.Path;
+      const targetSessionId = res.State?.Spaces?.[res.State?.Current]?.ActiveSessionID ?? activeSession?.ID;
+      const { space, sess, seatIndices } = sessionSeatsFromState(res.State, targetSpacePath, targetSessionId);
+      if (!space || !sess || seatIndices.length === 0) return;
+
+      stopRelayRef.current = false;
+      relayingRef.current = true;
+      try {
+        if (fresh) {
+          const totalStages = Math.max(0, 4 - (sess.Step ?? 0));
+          for (let i = 0; i < totalStages; i++) {
+            if (stopRelayRef.current) break;
+            const seatIdx = seatIndices[(sess.Step + i) % seatIndices.length];
+            const seatRole = space.Roles?.[seatIdx];
+            if (!seatRole) break;
+            speak(seatRole.Name);
+            setRelayProgress({
+              current: i + 1,
+              total: totalStages,
+              agentHandle: "@" + seatRole.Name.toLowerCase(),
+              agentName: seatRole.Name,
+            });
+            const stepRes = await call("step", { Role: -1 });
+            if (!stepRes || stepRes.Error) break;
+            const latest = sessionSeatsFromState(stepRes.State, targetSpacePath, targetSessionId);
+            const lastMsg = latest.sess?.Messages?.at(-1);
+            if (!lastMsg || lastMsg.Failed || latest.sess?.Step >= 4) break;
+          }
+        } else {
+          for (let i = 0; i < seatIndices.length; i++) {
+            if (stopRelayRef.current) break;
+            const seatIdx = seatIndices[i];
+            const seatRole = space.Roles?.[seatIdx];
+            if (!seatRole) continue;
+            speak(seatRole.Name);
+            setRelayProgress({
+              current: i + 1,
+              total: seatIndices.length,
+              agentHandle: "@" + seatRole.Name.toLowerCase(),
+              agentName: seatRole.Name,
+            });
+            const relayRes = await call("relay", { Role: seatIdx, Text: value });
+            if (!relayRes || relayRes.Error) break;
+            const latest = sessionSeatsFromState(relayRes.State, targetSpacePath, targetSessionId);
+            const lastMsg = latest.sess?.Messages?.at(-1);
+            if (!lastMsg || lastMsg.Failed) break;
+          }
+        }
+      } finally {
+        relayingRef.current = false;
+        stopRelayRef.current = false;
+        setRelayProgress(null);
+      }
     }
   }
   const startTask = (id) => {
@@ -970,7 +1067,14 @@ export default function Desktop() {
                       : `未知/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`} tokens
                   </span>
                   <button onClick={() => setModal("audit")}>审计</button>
-                  <button onClick={() => setModal("settings")}>预算</button>
+                  <button
+                    onClick={() => {
+                      setContextModeDraft(w.ContextMode || "summary");
+                      setModal("settings");
+                    }}
+                  >
+                    预算 · {w.ContextMode === "last_only" ? "极简接力" : w.ContextMode === "full" ? "完整上下文" : "摘要接力"}
+                  </button>
                   {messages.at(-1)?.Retryable &&
                     messages.at(-1).Issue === activeSession?.ID &&
                     roles.some((r) => r.Read && r.Name === messages.at(-1).Who) && (
@@ -1065,6 +1169,11 @@ export default function Desktop() {
                   isStreaming={streaming}
                   streamingAgentId={speaker?.id}
                   streamingStepIndex={0}
+                  liveToolCalls={liveToolCalls}
+                  relayProgress={relayProgress}
+                  onStopRelay={() => {
+                    stopRelayRef.current = true;
+                  }}
                   queuedPrompts={queue.filter((q) => q.session === activeSession?.ID && q.workspace === w.Path).map((q) => q.value)}
                   onDelegateAgent={!activeSession?.Direct && currentStage < 4 && !activeSession?.Approved ? ({ fromHandle, targetAgentId, task }) => {
                     const target = participants.find((a) => a.id === targetAgentId);
@@ -1199,7 +1308,7 @@ export default function Desktop() {
         </div>
       )}
       {modal === "settings" && (
-        <Modal title="议事预算" onClose={() => setModal("")}>
+        <Modal title="议事预算与上下文模式" onClose={() => setModal("")}>
           <form
             className="dialog-form"
             onSubmit={async (e) => {
@@ -1211,11 +1320,44 @@ export default function Desktop() {
                 MaxRounds: Number(data.get("MaxRounds")),
                 MaxRetries: Number(data.get("MaxRetries")),
                 AutoRetry: data.get("AutoRetry") === "on",
+                ContextMode: contextModeDraft,
                 Text: w.Exclude,
               });
               if (res && !res.Error) setModal("");
             }}
           >
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[var(--text-secondary)]">
+                连续接力上下文模式（优化输入 Token）
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {[
+                  ["summary", "摘要接力（默认省 Token）", "保留议题与上一席关键结论，更早 AI 回答自动压缩为要点，并跳过重复提问"],
+                  ["last_only", "极简接力（仅看上席）", "仅携带初始议题与紧邻上一位 AI 的回答，线性 Token 成本"],
+                  ["full", "完整上下文", "保留全部历史回答原文（仅做去重），适合高保真长讨论"],
+                ].map(([value, title, desc]) => {
+                  const active = contextModeDraft === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setContextModeDraft(value)}
+                      className={`text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-teal-500/12 border-teal-500/45 text-[var(--text-primary)]"
+                          : "bg-[var(--surface-panel)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                        <span>{title}</span>
+                        {active && <span className="text-[10.5px] text-teal-700 dark:text-[#00C29F]">当前选择</span>}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             {[
               ["MaxCalls", "请求数（0 表示无限制）", 0, undefined],
               ["MaxTokens", "Token 上限（0 表示无限制，自定义需 ≥ 128）", 0, undefined],

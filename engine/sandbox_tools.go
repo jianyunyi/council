@@ -544,6 +544,13 @@ func searchWorkspaceFiles(w *Workspace, query, dir string, limit int) ([]map[str
 	return matches, truncated, nil
 }
 
+func workspaceBriefSummary(w *Workspace) string {
+	if w == nil || strings.TrimSpace(w.Path) == "" {
+		return ""
+	}
+	return fmt.Sprintf("工作区: %s (分支: %s) · 文件索引已由前序上下文提供，需要细节时请调用 workspace_list / workspace_read / workspace_search。", w.Name, w.Branch)
+}
+
 func workspaceSummary(w *Workspace, secret string) string {
 	if w == nil || strings.TrimSpace(w.Path) == "" {
 		return ""

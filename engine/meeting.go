@@ -74,6 +74,10 @@ func (a *App) create(q Request) error {
 	return nil
 }
 func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeoutSec int) (string, error) {
+	text, _, err := a.askWithTools(route, stage, topic, context, limit, timeoutSec)
+	return text, err
+}
+func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit, timeoutSec int) (string, []ToolTrace, error) {
 	if timeoutSec < 10 || timeoutSec > 300 {
 		timeoutSec = 90
 	}
@@ -91,13 +95,14 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	metered := false
 	var toolSession *Session
 	if w := a.w(); route.base != "" && stage != "models" && stage != "执行" && route.role.Read && w != nil {
-		if summary := workspaceSummary(w, route.key); summary != "" {
+		toolSession = w.ActiveSession()
+		if summary := workspaceSummaryForSession(w, toolSession, route.key); summary != "" {
 			req["Workspace"] = summary
 		}
-		if toolSession = w.ActiveSession(); toolSession != nil {
+		if toolSession != nil {
 			bridge, closeBridge, err := a.sandboxBridge(route.role, route.key, &toolState)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			defer closeBridge()
 			req["Tools"], req["ToolBridge"] = true, bridge
@@ -110,7 +115,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	}
 	data, e := json.Marshal(req)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	bridge := ""
 	runDir := ""
@@ -129,7 +134,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	if bridge == "" {
 		cwd, err := os.Getwd()
 		if err != nil {
-			return "", errors.New("找不到模型桥接")
+			return "", nil, errors.New("找不到模型桥接")
 		}
 		for _, root := range []string{cwd, filepath.Dir(cwd)} {
 			candidate := filepath.Join(root, "adapter", "bridge.mjs")
@@ -141,7 +146,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 		}
 	}
 	if bridge == "" {
-		return "", errors.New("找不到模型桥接")
+		return "", nil, errors.New("找不到模型桥接")
 	}
 	node := "node"
 	if e == nil {
@@ -163,10 +168,10 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	cmd.Stderr = &stderrBuf
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
-		return "", errors.New("模型桥接不可用")
+		return "", nil, errors.New("模型桥接不可用")
 	}
 	if e = cmd.Start(); e != nil {
-		return "", fmt.Errorf("网关启动失败：%w", e)
+		return "", nil, fmt.Errorf("网关启动失败：%w", e)
 	}
 	var result struct {
 		Done  bool
@@ -174,6 +179,7 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 		Usage int
 		Error string
 	}
+	var traces []ToolTrace
 	scan := bufio.NewScanner(pipe)
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	var err error
@@ -189,16 +195,36 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			Error          string
 			ToolRound      bool
 			AdditionalCall bool
+			ToolCall       *ToolTrace
 		}
 		if err = json.Unmarshal(scan.Bytes(), &v); err != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			return "", errors.New("模型响应格式无效")
+			return "", traces, errors.New("模型响应格式无效")
 		}
-		if route.key != "" && (strings.Contains(v.Text, route.key) || strings.Contains(v.Error, route.key) || strings.Contains(v.Delta, route.key) || strings.Contains(v.Reason, route.key)) {
+		if route.key != "" && (strings.Contains(v.Text, route.key) || strings.Contains(v.Error, route.key) || strings.Contains(v.Delta, route.key) || strings.Contains(v.Reason, route.key) || (v.ToolCall != nil && (strings.Contains(v.ToolCall.Summary, route.key) || strings.Contains(v.ToolCall.Error, route.key)))) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			return "", errors.New("模型响应包含凭据，已阻止显示")
+			return "", traces, errors.New("模型响应包含凭据，已阻止显示")
+		}
+		if v.ToolCall != nil {
+			tc := *v.ToolCall
+			replaced := false
+			if tc.ID != "" {
+				for i := range traces {
+					if traces[i].ID == tc.ID {
+						traces[i] = tc
+						replaced = true
+						break
+					}
+				}
+			}
+			if !replaced {
+				traces = append(traces, tc)
+			}
+			if a.sendTool != nil && stage != "models" {
+				a.sendTool(tc)
+			}
 		}
 		if toolSession != nil && (v.ToolRound || v.AdditionalCall) {
 			toolState.Lock()
@@ -230,11 +256,11 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	if e = scan.Err(); e != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return "", errors.New("模型响应中断")
+		return "", traces, errors.New("模型响应中断")
 	}
 	if e = cmd.Wait(); e != nil {
 		if result.Error != "" {
-			return "", errors.New(result.Error)
+			return "", traces, errors.New(result.Error)
 		}
 		stderrText := strings.TrimSpace(stderrBuf.String())
 		if route.key != "" && stderrText != "" {
@@ -244,22 +270,22 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 			if len(stderrText) > 200 {
 				stderrText = stderrText[:200]
 			}
-			return "", fmt.Errorf("模型连接失败：%s", stderrText)
+			return "", traces, fmt.Errorf("模型连接失败：%s", stderrText)
 		}
-		return "", fmt.Errorf("模型连接失败（%v）", e)
+		return "", traces, fmt.Errorf("模型连接失败（%v）", e)
 	}
 	if result.Error != "" {
-		return "", errors.New(result.Error)
+		return "", traces, errors.New(result.Error)
 	}
 	if !result.Done {
-		return "", errors.New("模型未返回完整结果")
+		return "", traces, errors.New("模型未返回完整结果")
 	}
 	if w := a.w(); w != nil && stage != "models" && !metered {
 		if session := w.ActiveSession(); session != nil {
 			session.Tokens += result.Usage
 		}
 	}
-	return result.Text, nil
+	return result.Text, traces, nil
 }
 
 var contextpkg = context.Background
@@ -368,6 +394,12 @@ func (a *App) meeting(q Request) error {
 		if session.Direct {
 			stage = "私聊"
 		}
+	case "relay":
+		request = strings.TrimSpace(q.Text)
+		if request == "" {
+			request = session.Topic
+		}
+		stage = "协同回应"
 	case "again":
 		n := len(session.Messages)
 		if n < 2 || index < 0 || index >= len(w.Roles) {
@@ -446,14 +478,16 @@ func (a *App) meeting(q Request) error {
 	if w.MaxTokens > 0 {
 		tokenLimit = min(10000, w.MaxTokens-session.Tokens)
 	}
-	answer, err := a.ask(route, stage, request, contextOf(w), tokenLimit, q.TimeoutSec)
-	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated}
+	answer, toolCalls, err := a.askWithTools(route, stage, request, contextOfForRequest(w, request), tokenLimit, q.TimeoutSec)
+	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated, ToolCalls: toolCalls}
 	if route.base == "" {
 		message.Mode = "demo"
 	}
 	action := "议事阶段完成"
 	if q.Op == "again" {
 		action = "席位重试"
+	} else if q.Op == "relay" {
+		action = "AI 接力回应"
 	} else if session.Direct {
 		action = "私聊回复"
 	} else if delegated {
@@ -492,28 +526,186 @@ func (a *App) meeting(q Request) error {
 	a.save(action, r.Name+" / "+stage)
 	return nil
 }
+func workspaceSummaryForSession(w *Workspace, session *Session, secret string) string {
+	if w == nil || strings.TrimSpace(w.Path) == "" {
+		return ""
+	}
+	if session != nil {
+		for _, m := range session.Messages {
+			if !m.Failed && m.Who != "我" && m.Who != "Council" {
+				return workspaceBriefSummary(w)
+			}
+		}
+	}
+	return workspaceSummary(w, secret)
+}
+
+var fencedCodeBlockRe = regexp.MustCompile("(?s)```[^\\n]*\\n.*?```")
+
+func summarizeContextText(text string, maxBytes int) string {
+	clean := strings.ReplaceAll(strings.TrimSpace(text), "\r\n", "\n")
+	if clean == "" {
+		return ""
+	}
+	clean = fencedCodeBlockRe.ReplaceAllStringFunc(clean, func(block string) string {
+		if len(block) <= 220 {
+			return block
+		}
+		return "[代码块已省略]"
+	})
+	if len(clean) <= maxBytes {
+		return clean
+	}
+	lines := strings.Split(clean, "\n")
+	var highlights []string
+	var fallback []string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") ||
+			strings.HasPrefix(line, "- ") ||
+			strings.HasPrefix(line, "* ") ||
+			strings.Contains(line, "结论") ||
+			strings.Contains(line, "建议") ||
+			strings.Contains(line, "总结") ||
+			strings.Contains(line, "风险") {
+			highlights = append(highlights, line)
+		} else {
+			fallback = append(fallback, line)
+		}
+	}
+	selected := highlights
+	if len(selected) == 0 {
+		selected = fallback
+	} else if len(fallback) > 0 && len(selected) < 3 {
+		selected = append([]string{fallback[0]}, selected...)
+	}
+	joined := strings.Join(selected, "\n")
+	if len(joined) > maxBytes {
+		return strings.TrimSpace(truncateUTF8(joined, maxBytes)) + " …[摘要]"
+	}
+	return joined + " …[摘要]"
+}
+
 func contextOf(w *Workspace) string {
+	return contextOfForRequest(w, "")
+}
+
+func contextOfForRequest(w *Workspace, currentRequest string) string {
 	session := w.ActiveSession()
 	if session == nil {
 		return ""
 	}
-	var b strings.Builder
-	byTime := make(map[string]int, len(session.Messages))
+	mode := strings.TrimSpace(w.ContextMode)
+	if mode == "" {
+		mode = "summary"
+	}
+	trimmedReq := strings.TrimSpace(currentRequest)
+
+	// Collect valid (non-failed) indices and track the last AI response index
+	var valid []int
+	lastAIIndex := -1
+	lastUserIdx := -1
+	topicIndex := -1
 	for i, m := range session.Messages {
 		if m.Failed {
 			continue
 		}
+		valid = append(valid, i)
+		if topicIndex < 0 && m.Who == "我" && m.Stage == "议题" {
+			topicIndex = i
+		}
+		if m.Who == "我" {
+			lastUserIdx = i
+		} else if m.Who != "Council" {
+			lastAIIndex = i
+		}
+	}
+	if len(valid) == 0 {
+		return ""
+	}
+
+	lastMsgIdx := valid[len(valid)-1]
+	dedupLastUser := func(idx int) bool {
+		if idx != lastUserIdx || trimmedReq == "" {
+			return false
+		}
+		m := session.Messages[idx]
+		return m.Who == "我" && strings.TrimSpace(m.Text) == trimmedReq
+	}
+
+	var b strings.Builder
+	byTime := make(map[string]int, len(session.Messages))
+	for _, i := range valid {
+		m := session.Messages[i]
+		byTime[m.At] = i
+	}
+
+	for _, i := range valid {
+		m := session.Messages[i]
+		isTopic := i == topicIndex
+		isLastAI := i == lastAIIndex
+		isLastUser := m.Who == "我" && i == lastMsgIdx
+
+		if mode == "last_only" {
+			if !isTopic && !isLastAI && !(isLastUser && m.ReplyTo != "") {
+				continue
+			}
+		}
+
+		// Preserve explicit quote reference even if trailing message body is deduplicated
 		if index, ok := byTime[m.ReplyTo]; m.ReplyTo != "" && ok {
 			quoted := session.Messages[index]
 			fmt.Fprintf(&b, "引用 %s「%.160s」\n", quoted.Who, quoted.Text)
 		}
-		fmt.Fprintf(&b, "[%s · %s] %s\n", m.Who, m.Stage, m.Text)
-		byTime[m.At] = i
+
+		if dedupLastUser(i) {
+			continue
+		}
+
+		body := m.Text
+		switch mode {
+		case "full":
+			// Keep full message text (only trailing duplicate request is stripped above)
+		case "last_only":
+			if isTopic && len(body) > 400 {
+				body = strings.TrimSpace(truncateUTF8(body, 400)) + " …[摘要]"
+			} else if isLastAI && len(body) > 1600 {
+				body = summarizeContextText(body, 1600)
+			}
+		default: // "summary"
+			if isTopic && len(body) > 1000 {
+				body = strings.TrimSpace(truncateUTF8(body, 1000)) + " …[摘要]"
+			} else if m.Who != "我" && m.Who != "Council" {
+				if isLastAI {
+					if len(body) > 1800 {
+						body = summarizeContextText(body, 1800)
+					}
+				} else {
+					body = summarizeContextText(body, 320)
+				}
+			}
+		}
+		fmt.Fprintf(&b, "[%s · %s] %s\n", m.Who, m.Stage, body)
 	}
-	if len(b.String()) > 50000 {
-		return b.String()[len(b.String())-50000:]
+
+	maxTotal := 12000
+	if mode == "full" {
+		maxTotal = 50000
+	} else if mode == "last_only" {
+		maxTotal = 4000
 	}
-	return b.String()
+	res := b.String()
+	if len(res) > maxTotal {
+		tail := res[len(res)-maxTotal:]
+		if idx := strings.IndexByte(tail, '\n'); idx >= 0 && idx+1 < len(tail) {
+			tail = tail[idx+1:]
+		}
+		return tail
+	}
+	return res
 }
 func isRepo(path string) bool {
 	top, e := run("git", "-C", path, "rev-parse", "--show-toplevel")

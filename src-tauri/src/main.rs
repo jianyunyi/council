@@ -88,6 +88,10 @@ fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> 
             let _ = app.emit_to(tauri::EventTarget::webview("main"), "engine-delta", serde_json::json!({ "text": delta }));
             continue;
         }
+        if let Some(tool_call) = event.get("ToolCall") {
+            let _ = app.emit_to(tauri::EventTarget::webview("main"), "engine-tool", tool_call);
+            continue;
+        }
         return Ok(event);
     }
 }
