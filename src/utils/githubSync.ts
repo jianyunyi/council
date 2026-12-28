@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { DiffLine, PullRequestItem, PullRequestProgress, SandboxDiffFile } from '../types/council';
 
 export const GITHUB_SYNC_STORAGE_KEY = 'ai-council-github-sync-v1';
@@ -18,12 +19,10 @@ export function validateRepoSlug(input: string): string | null {
   const cleaned = input
     .trim()
     .replace(/^https?:\/\/github\.com\//i, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '');
-  const parts = cleaned.split('/');
-  if (parts.length < 2) return null;
-  const slug = `${parts[0]}/${parts[1]}`;
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug) ? slug : null;
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/.test(cleaned)
+    ? cleaned : null;
 }
 
 function formatRelativeTime(isoDate: string): string {
@@ -70,25 +69,31 @@ function parsePatchToDiffLines(patch?: string): DiffLine[] {
   return result;
 }
 
-interface GhPullSummary {
+export interface GitHubAccount {
+  login: string;
+  name: string | null;
+  repositories: string[];
+}
+
+interface GhPull {
   number: number;
   title: string;
   body: string | null;
-  state: 'open' | 'closed';
-  draft?: boolean;
-  html_url: string;
-  updated_at: string;
-  merged_at?: string | null;
-  user?: { login?: string };
-  head?: { ref?: string; sha?: string };
-  base?: { ref?: string };
-}
-
-interface GhPullDetail extends GhPullSummary {
-  additions?: number;
-  deletions?: number;
-  changed_files?: number;
-  mergeable_state?: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  url: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  author: { login: string } | null;
+  headRefName: string;
+  headRefOid: string;
+  baseRefName: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  commits: { nodes: { commit: { statusCheckRollup: {
+    contexts: { nodes: (GhCheckRun | { state: string })[] };
+  } | null } }[] };
 }
 
 interface GhFile {
@@ -104,10 +109,10 @@ interface GhCheckRun {
 }
 
 function buildProgressFromGitHub(
-  detail: GhPullDetail,
+  detail: GhPull,
   checkRuns: GhCheckRun[]
 ): PullRequestProgress {
-  const merged = Boolean(detail.merged_at);
+  const merged = Boolean(detail.mergedAt);
   const total = checkRuns.length;
   const passed = checkRuns.filter(
     (c) => c.conclusion === 'success' || c.conclusion === 'neutral' || c.conclusion === 'skipped'
@@ -131,11 +136,17 @@ function buildProgressFromGitHub(
 
   if (merged) {
     routeProgress = 100;
-    statusText = '已合并到主分支';
+    statusText = '已合并';
     statusTone = 'success';
     stage3Note = 'Merged';
     countValue = 100;
-  } else if (detail.draft) {
+  } else if (detail.state === 'CLOSED') {
+    routeProgress = 100;
+    statusText = 'PR 已关闭';
+    statusTone = 'warning';
+    stage3Note = 'Closed';
+    countValue = 100;
+  } else if (detail.isDraft) {
     routeProgress = total > 0 ? Math.min(48, Math.round((passed / total) * 48)) : 20;
     statusText = 'Draft 草稿中';
     statusTone = 'warning';
@@ -161,23 +172,17 @@ function buildProgressFromGitHub(
     statusTone = 'success';
     stage3Note = 'Ready';
     countValue = 92;
-  } else if (detail.state === 'closed') {
-    routeProgress = 100;
-    statusText = 'PR 已关闭';
-    statusTone = 'warning';
-    stage3Note = 'Closed';
-    countValue = 100;
   } else {
     routeProgress = 50;
-    statusText = detail.mergeable_state === 'clean' ? '可合并' : '等待评审';
+    statusText = '等待评审';
     statusTone = 'running';
-    stage3Note = detail.mergeable_state === 'clean' ? 'Ready' : 'Review';
+    stage3Note = 'Review';
     countValue = 50;
   }
 
   return {
     stage1Label: 'Build',
-    stage1Note: `${detail.changed_files ?? 0} files`,
+    stage1Note: `${detail.changedFiles ?? 0} files`,
     stage2Label: 'Checks',
     stage2Note: total > 0 ? `${passed} of ${total} passed` : 'No CI runs',
     stage3Label: 'Merge',
@@ -190,128 +195,62 @@ function buildProgressFromGitHub(
     countUnit,
     checksPassed: passed,
     checksTotal: total,
-    metaRightLabel: `${detail.changed_files ?? 0} files`,
+    metaRightLabel: `${detail.changedFiles ?? 0} files`,
   };
 }
 
-export async function fetchGitHubPullRequests(
-  rawRepo: string,
-  signal?: AbortSignal
-): Promise<{ repo: string; items: PullRequestItem[]; syncedAt: string }> {
-  const repo = validateRepoSlug(rawRepo);
-  if (!repo) {
-    throw new Error('仓库格式无效，请输入 owner/repo（例如 tauri-apps/tauri）');
-  }
-
-  const headers: HeadersInit = {
-    Accept: 'application/vnd.github+json',
-  };
-
-  const listRes = await fetch(
-    `https://api.github.com/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=8`,
-    { headers, signal }
-  );
-
-  if (listRes.status === 404) {
-    throw new Error(`未找到公开仓库 ${repo}，请确认名称正确且为公开仓库`);
-  }
-  if (listRes.status === 403) {
-    throw new Error('GitHub API 匿名调用频率已达上限，请稍后再试');
-  }
-  if (!listRes.ok) {
-    throw new Error(`GitHub 同步失败 (HTTP ${listRes.status})`);
-  }
-
-  const summaries = (await listRes.json()) as GhPullSummary[];
-  if (!Array.isArray(summaries)) {
-    throw new Error('GitHub 返回的数据格式异常');
-  }
-
-  // Enrich top 4 PRs with detail, check-runs, and diffs to stay within anonymous rate limits
-  const detailedItems = await Promise.all(
-    summaries.slice(0, 8).map(async (pr, index): Promise<PullRequestItem> => {
-      let detail: GhPullDetail = pr;
-      let diffs: SandboxDiffFile[] = [];
-      let checkRuns: GhCheckRun[] = [];
-
-      if (index < 3) {
-        const [detailRes, filesRes, checksRes] = await Promise.allSettled([
-          fetch(`https://api.github.com/repos/${repo}/pulls/${pr.number}`, { headers, signal }),
-          fetch(`https://api.github.com/repos/${repo}/pulls/${pr.number}/files?per_page=6`, {
-            headers,
-            signal,
-          }),
-          pr.head?.sha
-            ? fetch(
-                `https://api.github.com/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=30`,
-                { headers, signal }
-              )
-            : Promise.reject(new Error('no sha')),
-        ]);
-
-        if (detailRes.status === 'fulfilled' && detailRes.value.ok) {
-          detail = (await detailRes.value.json()) as GhPullDetail;
-        }
-        if (filesRes.status === 'fulfilled' && filesRes.value.ok) {
-          const files = (await filesRes.value.json()) as GhFile[];
-          if (Array.isArray(files)) {
-            diffs = files.map((f) => ({
-              filePath: f.filename,
-              additions: f.additions,
-              deletions: f.deletions,
-              lines: parsePatchToDiffLines(f.patch),
-            }));
-          }
-        }
-        if (checksRes.status === 'fulfilled' && checksRes.value.ok) {
-          const checkData = (await checksRes.value.json()) as { check_runs?: GhCheckRun[] };
-          if (Array.isArray(checkData?.check_runs)) {
-            checkRuns = checkData.check_runs;
-          }
-        }
-      }
-
-      const progress = buildProgressFromGitHub(detail, checkRuns);
-      const status: PullRequestItem['status'] = detail.merged_at
-        ? 'approved'
-        : progress.statusTone === 'error'
-        ? 'changes-requested'
-        : detail.draft
-        ? 'open'
-        : 'reviewing';
-
-      return {
-        id: `gh-${repo}-${pr.number}`,
-        number: pr.number,
-        title: pr.title,
-        branch: pr.head?.ref || 'feature',
-        baseBranch: pr.base?.ref || 'main',
-        authorHandle: `@${pr.user?.login || 'github'}`,
-        model: 'GitHub',
-        additions: detail.additions ?? 0,
-        deletions: detail.deletions ?? 0,
-        updatedAt: formatRelativeTime(pr.updated_at),
-        status,
-        summary: (pr.body || '该 Pull Request 暂无描述内容。').slice(0, 420),
-        findingsCount: progress.statusTone === 'error' ? 1 : 0,
-        recommendations: [],
-        diffs,
-        source: 'github',
-        repo,
-        htmlUrl: pr.html_url,
-        headSha: pr.head?.sha ? pr.head.sha.slice(0, 7) : undefined,
-        changedFiles: detail.changed_files ?? diffs.length,
-        draft: pr.draft,
-        progress,
+export async function fetchGitHubPullRequests(repo: string, login: string) {
+  const snapshot = await invoke<{ login: string; repo: string; pulls: GhPull[] } | null>('github_pulls', { repo });
+  if (!snapshot || snapshot.login !== login) return null;
+  return snapshot.pulls.map((pr): PullRequestItem => {
+    const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+    const checks = contexts.map((check): GhCheckRun => {
+      if (!('state' in check)) return {
+        status: check.status.toLowerCase() === 'completed' ? 'completed' : 'in_progress',
+        conclusion: check.conclusion?.toLowerCase() ?? null,
       };
-    })
-  );
+      const state = check.state.toLowerCase();
+      return {
+        status: ['success', 'failure', 'error'].includes(state) ? 'completed' : 'queued',
+        conclusion: state === 'error' ? 'failure' : state,
+      };
+    });
+    const progress = buildProgressFromGitHub(pr, checks);
+    return {
+      id: `gh-${snapshot.repo}-${pr.number}`,
+      number: pr.number,
+      title: pr.title,
+      branch: pr.headRefName,
+      baseBranch: pr.baseRefName,
+      authorHandle: `@${pr.author?.login ?? 'ghost'}`,
+      model: 'GitHub',
+      additions: pr.additions,
+      deletions: pr.deletions,
+      updatedAt: formatRelativeTime(pr.updatedAt),
+      status: pr.mergedAt ? 'approved' : progress.statusTone === 'error' ? 'changes-requested' : pr.isDraft ? 'open' : 'reviewing',
+      summary: (pr.body || '该 Pull Request 暂无描述内容。').slice(0, 420),
+      findingsCount: progress.statusTone === 'error' ? 1 : 0,
+      recommendations: [],
+      diffs: [],
+      source: 'github',
+      repo: snapshot.repo,
+      htmlUrl: pr.url,
+      headSha: pr.headRefOid,
+      changedFiles: pr.changedFiles,
+      draft: pr.isDraft,
+      progress,
+    };
+  });
+}
 
-  return {
-    repo,
-    items: detailedItems,
-    syncedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-  };
+export async function fetchGitHubPrFiles(repo: string, number: number): Promise<SandboxDiffFile[]> {
+  const files = await invoke<GhFile[]>('github_pr_files', { repo, number });
+  return files.map((file) => ({
+    filePath: file.filename,
+    additions: file.additions,
+    deletions: file.deletions,
+    lines: parsePatchToDiffLines(file.patch),
+  }));
 }
 
 export function getFallbackPrProgress(pr: PullRequestItem): PullRequestProgress {

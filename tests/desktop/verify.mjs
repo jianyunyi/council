@@ -20,6 +20,8 @@ const evidence = mkdtempSync(resolve('work/v3-desktop', 'run-'));
 const engineRoot = resolve(evidence, 'app-data');
 const database = resolve(engineRoot, 'engine', 'council.db');
 const workspace = resolve(evidence, 'workspace');
+const githubRepo = process.env.COUNCIL_TEST_GITHUB_REPO;
+const isolatedGh = resolve(evidence, 'gh-config');
 mkdirSync(engineRoot);
 const alpha = '议题 A 版本迁移';
 const beta = '议题 B 独立评审';
@@ -111,7 +113,7 @@ const capture = async (page, name) => {
   await page.screenshot({ path: resolve(evidence, name + '.png'), animations: 'disabled', timeout: 5000 });
 };
 
-async function runWindow(label, action, directory = payload) {
+async function runWindow(label, action, directory = payload, overrides = {}) {
   const app = resolve(directory, 'council.exe');
   if (app !== executable) {
     const source = readFileSync(app);
@@ -124,10 +126,19 @@ async function runWindow(label, action, directory = payload) {
   const port = await listen(probe);
   await new Promise((done) => probe.close(done));
   const url = 'http://127.0.0.1:' + port;
+  const env = { ...process.env };
+  if (!githubRepo) {
+    mkdirSync(isolatedGh, { recursive: true });
+    for (const key of Object.keys(env)) {
+      if (/^(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)$/i.test(key)) delete env[key];
+    }
+    env.GH_CONFIG_DIR = isolatedGh;
+  }
   const child = spawn(app, [], {
-    cwd: directory, windowsHide: true,
+    cwd: directory, windowsHide: false,
     env: {
-      ...process.env,
+      ...env,
+      ...overrides,
       COUNCIL_TEST_DATA_DIR: engineRoot,
       WEBVIEW2_USER_DATA_FOLDER: profile,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-debugging-address=127.0.0.1',
@@ -216,7 +227,7 @@ async function checkSendOrder(page, prompt) {
 }
 
 async function dragSeparator(page, separator, dx, dy) {
-  await separator.scrollIntoViewIfNeeded();
+  await separator.hover({ trial: true });
   const box = await separator.boundingBox();
   assert.ok(box, 'Resize handle is outside the viewport');
   const x = box.x + box.width / 2;
@@ -225,6 +236,8 @@ async function dragSeparator(page, separator, dx, dy) {
   await page.mouse.down();
   try {
     await page.mouse.move(x + dx, y + dy, {steps: 6});
+    // WebView2 can coalesce the last pointermove until the next animation frame.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   } finally {
     await page.mouse.up();
   }
@@ -270,6 +283,41 @@ try {
     await button(page, '继续 · 质询').waitFor();
     await area(page).getByText('Demo', { exact: true }).waitFor();
     await capture(page, '01-offline-proposal');
+    await startSession(page, beta);
+    await checkSession(page, beta, false);
+    await capture(page, '02-new-session');
+    await entry(page, alpha).click();
+    await checkSession(page, alpha, true);
+    await capture(page, '03-switch-back');
+    report.checks.push('Two sessions have independent messages, stage, usage and active selection');
+  }, previous || payload);
+  if (!githubRepo && process.env.COUNCIL_TEST_GITHUB_ERRORS === '1') {
+    const pathKey = Object.keys(process.env).find(key => /^path$/i.test(key));
+    const withoutGh = process.env[pathKey].split(';').filter(dir =>
+      !existsSync(resolve(dir.replaceAll('"', ''), 'gh.exe'))).join(';');
+    for (const [label, overrides, reason] of [
+      ['github-offline', { GH_TOKEN: 'fixture-only', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost' }, '无法连接 GitHub'],
+      ['github-missing', { [pathKey]: withoutGh }, '未找到 GitHub CLI'],
+    ]) {
+      await runWindow(label, async page => {
+        await primaryTab(page, 'PR 评审').click();
+        const alert = page.getByRole('alert').filter({ hasText: reason });
+        await alert.waitFor({ timeout: 20000 });
+        assert.doesNotMatch(await alert.innerText(), /Failed to fetch|proxyconnect|fixture-only/i);
+        assert.equal(await page.getByLabel('GitHub 仓库地址').count(), 0);
+        await button(page, '刷新账号').waitFor();
+        await capture(page, label);
+        report.checks.push(label + ' displays the cause and offers account refresh');
+      }, payload, overrides);
+    }
+  }
+  await runWindow('private', async (page) => {
+    await checkSession(page, alpha, true);
+    if (previous) report.checks.push('Previous desktop data restored by the new version');
+    await button(page, '收起对话 · Council V3 回归').click();
+    assert.equal(await entry(page, alpha).count(), 0);
+    await button(page, '展开对话 · Council V3 回归').click();
+    await entry(page, beta).waitFor();
     await area(page).getByRole('tab', {name: /方案/}).click();
     const plans = page.getByRole('region', { name: '方案文档' });
     await plans.getByText(/当前还没有 AI 修改或完成的设计文档/).waitFor();
@@ -280,21 +328,6 @@ try {
     await area(page).getByRole('tab', { name: '全部轮次' }).click();
     await editor(page).waitFor();
     report.checks.push('Plans exclude chat proposals, demos and the SQLite path. All rounds restores the composer');
-    await startSession(page, beta);
-    await checkSession(page, beta, false);
-    await button(page, '收起对话 · Council V3 回归').click();
-    assert.equal(await entry(page, alpha).count(), 0);
-    await button(page, '展开对话 · Council V3 回归').click();
-    await entry(page, beta).waitFor();
-    await capture(page, '02-new-session');
-    await entry(page, alpha).click();
-    await checkSession(page, alpha, true);
-    await capture(page, '03-switch-back');
-    report.checks.push('Two sessions have independent messages, stage, usage and active selection');
-  }, previous || payload);
-  await runWindow('private', async (page) => {
-    await checkSession(page, alpha, true);
-    if (previous) report.checks.push('Previous desktop data restored by the new version');
     await button(page, 'DeepSeek 私聊').click();
     await button(page, 'Back to council channel').waitFor();
     assert.ok(!(await area(page).innerText()).includes(alpha));
@@ -374,7 +407,7 @@ try {
     const centerWidth = (await area(page).boundingBox()).width;
     await dragSeparator(page, splitter, 48, 0);
     const draggedLeft = await paneValue(splitter);
-    assert.ok(draggedLeft >= 318 && draggedLeft <= 322, 'Left pane did not follow the drag');
+    assert.ok(draggedLeft >= 318 && draggedLeft <= 322, 'Left pane did not follow the drag, observed width ' + draggedLeft);
     await stableSidebarWidth('左', draggedLeft);
     assert.ok((await area(page).boundingBox()).width < centerWidth - 45);
     await splitter.dblclick();
@@ -483,6 +516,47 @@ try {
       if (i === 1) await page.getByRole('heading', { name: '暂无待审查的变更' }).waitFor();
     }
     report.checks.push('Five desktop tabs and empty review view');
+    await primaryTab(page, 'PR 评审').click();
+    if (githubRepo) {
+      await page.getByRole('status').filter({ hasText: /@[\w-]+/ }).waitFor();
+      await page.getByLabel('GitHub 最近仓库').waitFor();
+      await page.getByLabel('GitHub 仓库地址').fill('org/../bad');
+      await button(page, '连接同步').click();
+      await page.getByRole('alert').filter({hasText: '仓库格式无效'}).waitFor();
+      await page.getByLabel('GitHub 仓库地址').fill(githubRepo);
+      await button(page, '连接同步').click();
+      await page.getByRole('heading', { name: '暂无待审查的变更' }).waitFor({ state: 'hidden' });
+      await page.getByText(`GitHub · ${githubRepo}`, { exact: true }).waitFor();
+      const refreshed = page.getByText(/\d+ PRs · \d{2}:\d{2}:\d{2} 更新/);
+      await refreshed.waitFor();
+      if (process.env.COUNCIL_TEST_GITHUB_POLL === '1') {
+        const initial = await refreshed.innerText();
+        await page.waitForFunction((previous) => [...document.querySelectorAll('span')].some((el) =>
+          /^\d+ PRs · \d{2}:\d{2}:\d{2} 更新$/.test(el.textContent) && el.textContent !== previous
+        ), initial, { timeout: 55000 });
+        report.checks.push('Authenticated GitHub poll updated timestamp');
+      }
+      await button(page, '刷新').click();
+      await page.waitForFunction(() => [...document.querySelectorAll('button')].some((el) => el.innerText === '刷新' && !el.disabled));
+      await page.getByRole('button', { name: /^Code Diff/ }).click();
+      await page.getByRole('button', { name: /^复制 .+ Diff$/ }).first().waitFor();
+      assert.equal(await page.getByText('重新加载差异', { exact: true }).count(), 0);
+      await page.getByRole('button', { name: '断开 GitHub 仓库同步' }).click();
+      await page.getByRole('heading', { name: '暂无待审查的变更' }).waitFor();
+      report.checks.push('Authenticated GitHub profile, repositories, PR sync, diffs and disconnect');
+      await page.evaluate((repo) => localStorage.setItem('ai-council-github-sync-v1', JSON.stringify({repo, login: 'fixture-user-with-different-login'})), githubRepo);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await primaryTab(page, 'PR 评审').click();
+      await page.getByLabel('GitHub 最近仓库').waitFor();
+      assert.equal(await page.getByLabel('GitHub 仓库地址').inputValue(), '');
+      await page.waitForFunction(() => !JSON.parse(localStorage.getItem('ai-council-github-sync-v1')).repo);
+      report.checks.push('A saved repository for another GitHub account is cleared on profile refresh');
+    } else {
+      await button(page, '登录 GitHub').waitFor();
+      assert.equal(await page.getByLabel('GitHub 仓库地址').count(), 0);
+      await capture(page, '04c-github-sign-in');
+      report.checks.push('GitHub sign-in is offered with no authenticated account');
+    }
     await primaryTab(page, '内置浏览器').click();
     const address = page.getByLabel('浏览器地址栏');
     const origin = 'http://127.0.0.1:' + servicePort;
@@ -527,8 +601,13 @@ try {
     // Keep the 503 fixture deterministic for both new and migrated workspaces.
     await button(page, '预算').click();
     const budget = page.getByRole('dialog');
-    await budget.locator('input[name=AutoRetry]').uncheck();
-    await budget.locator('input[name=MaxRetries]').fill('1');
+    if (previous) {
+      await budget.locator('input[name=AutoRetry]').uncheck();
+      await budget.locator('input[name=MaxRetries]').fill('1');
+    } else {
+      assert.equal(await budget.locator('input[name=AutoRetry]').isChecked(), false);
+      assert.equal(await budget.locator('input[name=MaxRetries]').inputValue(), '1');
+    }
     await button(budget, '保存').click();
     await budget.waitFor({ state: 'hidden' });
     await button(page, '管理').click();
@@ -582,13 +661,16 @@ try {
     report.checks.push('AI Markdown links and plain URLs open their exact destinations in the native browser');
     await button(page, '继续 · 质询').click();
     await area(page).getByText('API Error', { exact: true }).first().waitFor();
+    const failureCard = area(page).getByRole('status').filter({ hasText: /HTTP 503.*Local service unavailable/ });
+    await failureCard.getByRole('button', { name: /剩余 1 次/ }).waitFor();
+    assert.equal((await failureCard.innerText()).split('Local service unavailable').length, 2);
     await button(page, '重试席位').waitFor();
     await capture(page, '07-api-error');
     assert.equal(report.requests.length, 2);
     await entry(page, alpha).click();
     await checkSession(page, alpha, true);
     assert.doesNotMatch(await area(page).innerText(), /Live API|API Error/);
-    report.checks.push('HTTP 503 produced API Error and retry action without relabeling offline history');
+    report.checks.push('HTTP 503 detail appeared in the error card with a retry action and offline history stayed intact');
     await button(page, '打开设置').click();
     await page.getByRole('button', { name: /外观与动效/ }).first().click();
     await page.getByText('启动时播放开场动画', { exact: true }).waitFor();
@@ -622,6 +704,7 @@ try {
     assert.equal(report.requests[2].includesAlpha, true);
     await button(page, '重试席位').click();
     await area(page).getByText(/已记录缺席/).waitFor();
+    assert.match(await area(page).getByRole('status').filter({ hasText: '已记录缺席' }).innerText(), /HTTP 503.*Local service unavailable/);
     assert.equal(await button(page, '重试席位').count(), 0);
     assert.equal(report.requests.length, 4);
     report.checks.push('Delegation to the second role and single retry after an HTTP error');

@@ -13,11 +13,11 @@ import {
   X,
   AlertCircle,
 } from 'lucide-react';
-import { PullRequestItem, ThemeMode, WorkspaceView } from '../types/council';
+import { PullRequestItem, SandboxDiffFile, ThemeMode, WorkspaceView } from '../types/council';
 import { ModelBadgeIcon } from './ModelIcons';
 import { PrProgressMorphCard } from './PrProgressMorphCard';
 import { DiffViewer } from './DiffViewer';
-import { GitHubSyncConfig } from '../utils/githubSync';
+import { fetchGitHubPrFiles, GitHubAccount, GitHubSyncConfig } from '../utils/githubSync';
 import { useI18n } from '../utils/i18n';
 
 interface ReviewViewProps {
@@ -27,6 +27,13 @@ interface ReviewViewProps {
   onApprovePr: (prId: string) => void;
   onApplyRecommendation: (prId: string, recId: string) => void;
   onNavigateView: (view: WorkspaceView) => void;
+  githubAccount: GitHubAccount | null;
+  githubAccountBusy: boolean;
+  githubAccountError: string;
+  githubDeviceCode: string;
+  onGitHubLogin: () => void;
+  onRefreshGitHubAccount: () => void;
+  onOpenGitHubAuthorization: () => void;
   githubConfig: GitHubSyncConfig;
   githubSyncing: boolean;
   githubLastSynced: string | null;
@@ -45,6 +52,13 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onApprovePr,
   onApplyRecommendation,
   onNavigateView,
+  githubAccount,
+  githubAccountBusy,
+  githubAccountError,
+  githubDeviceCode,
+  onGitHubLogin,
+  onRefreshGitHubAccount,
+  onOpenGitHubAuthorization,
   githubConfig,
   githubSyncing,
   githubLastSynced,
@@ -58,6 +72,25 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<'thread' | 'diff' | 'findings'>('thread');
   const [repoInput, setRepoInput] = useState(githubConfig.repo);
+  const [remoteDiffs, setRemoteDiffs] = useState<SandboxDiffFile[] | null>(null);
+  const [diffError, setDiffError] = useState('');
+  const [diffAttempt, setDiffAttempt] = useState(0);
+  const remoteRepo = pullRequest?.source === 'github' ? pullRequest.repo : undefined;
+  const remoteNumber = pullRequest?.number;
+  const headSha = pullRequest?.headSha;
+  const login = githubAccount?.login;
+
+  useEffect(() => {
+    if (subTab !== 'diff' || !remoteRepo || !remoteNumber || !login) return;
+    let current = true;
+    setRemoteDiffs(null);
+    setDiffError('');
+    fetchGitHubPrFiles(remoteRepo, remoteNumber).then(
+      (files) => { if (current) setRemoteDiffs(files); },
+      (cause) => { if (current) setDiffError(cause?.message || String(cause)); },
+    );
+    return () => { current = false; };
+  }, [subTab, remoteRepo, remoteNumber, headSha, login, diffAttempt]);
 
   useEffect(() => {
     setRepoInput(githubConfig.repo);
@@ -70,19 +103,42 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   return (
-    <div className="animate-view-in flex flex-col h-full bg-[var(--surface-canvas)]">
-      {/* Real-Time GitHub PR Sync Bar */}
+    <div className="animate-view-in flex flex-col h-full min-w-0 overflow-y-auto bg-[var(--surface-canvas)]">
       <div className="px-4 sm:px-6 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] shrink-0 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+          <Link2 className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
+          <span className="font-medium">{t('GitHub PR 实时同步', 'Live GitHub PR Sync')}</span>
+          <span role="status">
+            {githubAccount
+              ? [githubAccount.name, `@${githubAccount.login}`].filter(Boolean).join(' · ')
+              : githubAccountBusy
+                ? t('正在连接 GitHub…', 'Connecting to GitHub…')
+                : t('未连接 GitHub 账号', 'No GitHub account connected')}
+          </span>
+          {!githubAccount && !githubAccountBusy && (
+            <button type="button" onClick={onGitHubLogin} className="rounded-md bg-[var(--surface-card)] border border-[var(--border-hairline)] px-2 py-1 cursor-pointer">
+              {t('登录 GitHub', 'Sign in to GitHub')}
+            </button>
+          )}
+          <button type="button" disabled={githubAccountBusy} onClick={onRefreshGitHubAccount} className="rounded-md px-2 py-1 hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer">
+            {t('刷新账号', 'Refresh account')}
+          </button>
+        </div>
+        {githubDeviceCode && (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-primary)]">
+            <span>{t('在 GitHub 授权页输入一次性验证码', 'Enter the one-time code on GitHub')}</span>
+            <code className="select-all rounded bg-[var(--surface-card)] px-2 py-1">{githubDeviceCode}</code>
+            <button type="button" onClick={onOpenGitHubAuthorization} className="rounded-md bg-[var(--surface-card)] border border-[var(--border-hairline)] px-2 py-1 cursor-pointer">
+              {t('打开 GitHub 授权页', 'Open GitHub authorization')}
+            </button>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 empty:hidden">
+          {githubAccount && (
           <form
             onSubmit={handleSubmitRepo}
             className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]"
           >
-            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] shrink-0">
-              <Link2 className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
-              <span>{t('GitHub PR 实时同步', 'Live GitHub PR Sync')}</span>
-            </div>
-
             <input
               type="text"
               value={repoInput}
@@ -94,7 +150,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
             <button
               type="submit"
-              disabled={githubSyncing || !repoInput.trim()}
+              disabled={!repoInput.trim() || (githubSyncing && repoInput === githubConfig.repo)}
               className="press-scale h-7 px-2.5 rounded-md text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-[#00C29F] dark:text-[#0B0C0E] dark:hover:bg-[#00d4ae] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               {githubSyncing
@@ -104,27 +160,21 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 : t('连接同步', 'Connect')}
             </button>
 
-            {!githubConfig.repo && (
-              <div className="hidden lg:flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                <span>{t('常用仓库：', 'Quick Connect:')}</span>
-                {['tauri-apps/tauri', 'vitejs/vite'].map((sample) => (
-                  <button
-                    key={sample}
-                    type="button"
-                    onClick={() => {
-                      setRepoInput(sample);
-                      onConnectGitHubRepo(sample);
-                    }}
-                    className="font-mono hover:text-teal-700 dark:hover:text-[#00C29F] hover:underline cursor-pointer"
-                  >
-                    {sample}
-                  </button>
-                ))}
-              </div>
+            {githubAccount.repositories.length > 0 && (
+              <select
+                aria-label={t('GitHub 最近仓库', 'Recent GitHub repositories')}
+                value=""
+                onChange={(event) => onConnectGitHubRepo(event.target.value)}
+                className="h-7 max-w-64 px-2 rounded-md text-xs bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)]"
+              >
+                <option value="" disabled>{t('选择最近仓库', 'Choose a recent repository')}</option>
+                {githubAccount.repositories.map((repo) => <option key={repo}>{repo}</option>)}
+              </select>
             )}
           </form>
+          )}
 
-          {githubConfig.repo && (
+          {githubAccount && githubConfig.repo && (
             <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-muted)] shrink-0">
               <span className="font-mono tabular-nums text-[var(--text-secondary)]">
                 {githubPrCount} PRs
@@ -170,10 +220,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           )}
         </div>
 
-        {githubError && (
-          <div className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
+        {(githubAccountError || githubError) && (
+          <div role="alert" className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{githubError}</span>
+            <span>{githubAccountError || githubError}</span>
           </div>
         )}
       </div>
@@ -182,7 +232,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       <>
       {/* Polylane PR Header */}
       <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-hairline)] bg-[var(--surface-card)] shrink-0 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 [overflow-wrap:anywhere]">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] flex-wrap">
               <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--text-secondary)]">
@@ -235,7 +285,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
             <PrProgressMorphCard
               pullRequest={pullRequest}
               theme={theme}
@@ -304,7 +354,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             }`}
           >
             <FileDiff className="w-3.5 h-3.5" />
-            <span>Code Diff ({pullRequest.diffs.length})</span>
+            <span>Code Diff ({pullRequest.changedFiles ?? pullRequest.diffs.length})</span>
           </button>
           <button
             type="button"
@@ -322,7 +372,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+      <div className="flex-1 min-h-40 overflow-y-auto p-4 sm:p-6 space-y-5">
         {subTab === 'thread' && (
           <div className="animate-message-in max-w-3xl space-y-4">
             <section className="p-4 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] space-y-2">
@@ -423,10 +473,29 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
         {subTab === 'diff' && (
           <div className="animate-message-in">
-            <DiffViewer
-              diffs={pullRequest.diffs}
-              emptyMessage="No file diffs attached to this pull request snapshot."
-            />
+            {remoteRepo && remoteDiffs && !diffError && (
+              <p className="mb-2 text-xs text-[var(--text-muted)]">
+                {t(
+                  `预览 ${remoteDiffs.length}/${pullRequest.changedFiles} 个文件，每个文件最多显示 140 行。完整差异请在 GitHub 查看。`,
+                  `Previewing ${remoteDiffs.length}/${pullRequest.changedFiles} files, up to 140 lines each. See GitHub for the full diff.`
+                )}
+              </p>
+            )}
+            {remoteRepo && diffError ? (
+              <div role="alert" className="space-y-2 text-sm text-rose-600 dark:text-rose-400">
+                <p>{diffError}</p>
+                <button type="button" onClick={() => setDiffAttempt((previous) => previous + 1)} className="underline cursor-pointer">
+                  {t('重新加载差异', 'Reload diff')}
+                </button>
+              </div>
+            ) : remoteRepo && remoteDiffs === null ? (
+              <p role="status" className="text-sm text-[var(--text-secondary)]">{t('正在加载 GitHub 文件差异…', 'Loading GitHub file diffs…')}</p>
+            ) : (
+              <DiffViewer
+                diffs={remoteRepo ? remoteDiffs ?? [] : pullRequest.diffs}
+                emptyMessage="No file diffs attached to this pull request snapshot."
+              />
+            )}
           </div>
         )}
 

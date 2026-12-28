@@ -25,7 +25,7 @@ async function gateway(t, handler) {
     );
     return events;
   }
-  return { requests, run };
+  return { base, requests, run };
 }
 
 test('offline simulation still streams the full answer without a provider', async () => {
@@ -132,7 +132,7 @@ test('full endpoints, configurable roots and legacy gateways preserve the intend
   assert.deepEqual(JSON.parse(models[0].Text), ['x', 'y']);
 });
 
-test('gateway rejects public HTTP, redirects, incomplete responses, private errors and timeouts', async (t) => {
+test('gateway rejects public HTTP, redirects, incomplete responses and timeouts', async (t) => {
   await assert.rejects(respond({ Base: 'http://example.invalid' }), /HTTPS/);
   const { requests, run } = await gateway(t, (res, req) => {
     if (req.url.startsWith('/redirect')) {
@@ -141,14 +141,11 @@ test('gateway rejects public HTTP, redirects, incomplete responses, private erro
     }
     if (req.url.startsWith('/stall')) return;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    if (req.url.startsWith('/failed'))
-      return res.end('data: {"error":{"message":"private information"}}\n\n');
     res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
   });
   await assert.rejects(run('/redirect'));
   assert.equal(requests.length, 1);
   await assert.rejects(run('/partial'), /中途断开/);
-  await assert.rejects(run('/failed'), /^Error: 网关返回错误$/);
   await assert.rejects(run('/stall', { TimeoutSec: 1 }), /超时/);
 });
 
@@ -184,4 +181,85 @@ test('gateway retries transient 503 up to AutoRetries, avoids retrying 401, and 
   assert.equal(count503, 2);
   assert.equal(recovered.some((e) => e.RetryAttempt === 1 && e.MaxRetries === 2), true);
   assert.equal(recovered.at(-1).Text, 'recovered');
+});
+
+
+test('gateway preserves upstream diagnostics from SSE, JSON, Ollama and model discovery', async (t) => {
+  const { run } = await gateway(t, (res, req) => {
+    if (req.url.startsWith('/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Too busy test-secret Bearer abc123"},"input":"private information"}\n\n');
+    }
+    if (req.url.startsWith('/named')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('event: error\ndata: {"message":"quota exceeded"}\n\n');
+    }
+    if (req.url.startsWith('/ollama')) return res.end('{"error":"model missing"}\n');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: { code: 'bad_model', message: 'Unknown model', request: 'private information' } }));
+  });
+  await assert.rejects(run('/stream/messages', { Key: 'test-secret' }), (err) => {
+    assert.match(err.message, /Too busy/);
+    assert.match(err.message, /overloaded_error/);
+    assert.doesNotMatch(err.message, /test-secret|abc123|private information/);
+    return true;
+  });
+  await assert.rejects(run('/named'), /quota exceeded/);
+  await assert.rejects(run('/ollama/api/chat'), /model missing/);
+  for (const Stage of ['提案', 'models']) {
+    await assert.rejects(run('/json', { Stage }), (err) => {
+      assert.match(err.message, /bad_model/);
+      assert.match(err.message, /Unknown model/);
+      assert.doesNotMatch(err.message, /private information/);
+      return true;
+    });
+  }
+});
+
+test('HTTP diagnostics are bounded, omit unknown payloads and cannot turn 401 into a retry', async (t) => {
+  const { requests, run } = await gateway(t, (res, req) => {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    if (req.url.startsWith('/unknown')) return res.end('{"request":"private information"}');
+    res.end(JSON.stringify({ error: { message: '连接失败 api_key=third-party password:fake-secret ' + 'x'.repeat(300) }, input: 'private information' }));
+  });
+  await assert.rejects(run('/failure', { AutoRetries: 1 }), (err) => {
+    assert.match(err.message, /HTTP 401.*连接失败/);
+    assert.doesNotMatch(err.message, /third-party|fake-secret|private information/);
+    assert.ok(err.message.length < 240);
+    return true;
+  });
+  assert.equal(requests.length, 1);
+  await assert.rejects(run('/unknown'), /^Error: 模型网关 HTTP 401$/);
+});
+
+test('both retry progress and final HTTP failure expose the diagnostic without credentials', async (t) => {
+  const { base, requests } = await gateway(t, (res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'busy', detail: 'Capacity exhausted. Authorization: Basic other-secret token=private-value test-secret' } }));
+  });
+  const retries = [];
+  await assert.rejects(respond({ Base: base, Key: 'test-secret', AutoRetries: 1 },
+    (event) => retries.push(event.Reason)), (err) => {
+    assert.match(err.message, /已自动重试 1 次仍失败/);
+    assert.equal(retries.length, 1);
+    for (const reason of [...retries, err.message]) {
+      assert.match(reason, /HTTP 503.*busy.*Capacity exhausted/);
+      assert.doesNotMatch(reason, /other-secret|private-value|test-secret/);
+    }
+    return true;
+  });
+  assert.equal(requests.length, 2);
+});
+
+test('plain HTTP errors and error messages with numeric codes remain readable', async (t) => {
+  const { run } = await gateway(t, (res, req) => {
+    if (req.url.startsWith('/plain')) {
+      res.writeHead(429);
+      return res.end('Please retry in 15 seconds');
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 401, message: 'Model access denied', request: 'private information' }));
+  });
+  await assert.rejects(run('/plain'), /HTTP 429.*Please retry in 15 seconds/);
+  await assert.rejects(run('/code'), /^Error: 网关返回错误：401 · Model access denied$/);
 });

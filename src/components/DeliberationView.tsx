@@ -169,8 +169,10 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const presets = locale === 'en-US' ? DELEGATE_TASK_PRESETS_EN : DELEGATE_TASK_PRESETS_ZH;
+  const errorMeta = msg.liveMeta?.mode === 'error' ? msg.liveMeta : undefined;
+  const retriesLeft = (errorMeta?.maxRetries ?? 1) - ((errorMeta?.attempts ?? 1) - 1);
   const shouldStreamRef = useRef(
-    Boolean(msg.isStreaming && !hasCompletedStream(msg.id))
+    Boolean(!errorMeta && msg.isStreaming && !hasCompletedStream(msg.id))
   );
   const shouldStream = shouldStreamRef.current;
   const hasCodeBlock = Boolean(inlineCodeDiff && msg.codeChange);
@@ -247,7 +249,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
         </div>
       )}
 
-      <StreamingReplyText
+      {!errorMeta && <StreamingReplyText
         messageId={msg.id}
         content={msg.content}
         animate={shouldStream && !msg.liveStreaming}
@@ -255,10 +257,9 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
         fontSize={fontSize}
         onOpenBrowser={onOpenBrowser}
         onComplete={handleTextComplete}
-      />
+      />}
 
-      {/* Explicit Upstream Error Reason & Retry Diagnostics Box */}
-      {msg.liveMeta?.mode === 'error' && (
+      {errorMeta && (
         <div
           role="status"
           className="mt-2.5 rounded-xl border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2 text-xs space-y-1.5"
@@ -267,21 +268,20 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
             <span className="font-semibold text-rose-700 dark:text-rose-400">
               {t('上游模型请求异常', 'Upstream Model Error')}
             </span>
-            {(msg.liveMeta.attempts || msg.liveMeta.maxRetries) && (
+            {(errorMeta.attempts || errorMeta.maxRetries) && (
               <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
                 {t(
-                  `已尝试 ${msg.liveMeta.attempts ?? 1} 次 · 最大重试 ${msg.liveMeta.maxRetries ?? 1} 次`,
-                  `Attempt ${msg.liveMeta.attempts ?? 1} · Max retries ${msg.liveMeta.maxRetries ?? 1}`
+                  `已尝试 ${errorMeta.attempts ?? 1} 次 · 最大重试 ${errorMeta.maxRetries ?? 1} 次`,
+                  `Attempt ${errorMeta.attempts ?? 1} · Max retries ${errorMeta.maxRetries ?? 1}`
                 )}
               </span>
             )}
           </div>
-          {msg.liveMeta.errorReason && (
-            <div className="font-mono text-[11.5px] text-rose-800 dark:text-rose-300 break-words">
-              {msg.liveMeta.errorReason}
-            </div>
-          )}
-          {canRetry && onRetrySeat && !isStreamingAny && (
+          <div className="font-mono text-[11.5px] text-rose-800 dark:text-rose-300 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {msg.content}
+            {errorMeta.errorReason && !msg.content.includes(errorMeta.errorReason) && `\n${errorMeta.errorReason}`}
+          </div>
+          {canRetry && retriesLeft > 0 && onRetrySeat && !isStreamingAny && (
             <div className="pt-0.5">
               <button
                 type="button"
@@ -290,8 +290,8 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
               >
                 <span>
                   {t(
-                    `重试此次请求（剩余 ${Math.max(1, (msg.liveMeta.maxRetries ?? 1) - Math.max(0, (msg.liveMeta.attempts ?? 1) - 1))} 次）`,
-                    `Retry (${Math.max(1, (msg.liveMeta.maxRetries ?? 1) - Math.max(0, (msg.liveMeta.attempts ?? 1) - 1))} left)`
+                    `重试此次请求（剩余 ${retriesLeft} 次）`,
+                    `Retry (${retriesLeft} left)`
                   )}
                 </span>
               </button>
@@ -972,7 +972,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
             {dmAgent ? t('发送第一条私聊消息。', 'Send your first direct message.') : t('还没有消息。输入议题或使用 @ 指定角色。', 'No messages yet. Enter a topic or @mention a role.')}
           </div>
         ) : (
-          filteredMessages.map((msg, msgIdx) => {
+          filteredMessages.map((msg) => {
             const isHuman = msg.senderType === 'human';
             const agentMeta = !isHuman ? getAgentMeta(msg.senderHandle) : undefined;
             const isExpanded =
@@ -1214,7 +1214,7 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                         canRetry={Boolean(
                           msg.liveMeta?.mode === 'error' &&
                             msg.liveMeta?.retryable &&
-                            msgIdx === filteredMessages.length - 1
+                            msg === messages.at(-1)
                         )}
                         onRetrySeat={onRetrySeat}
                         onScrollToEnd={() =>

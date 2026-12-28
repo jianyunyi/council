@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -327,6 +328,46 @@ func TestExecuteRechecksPermissionsAfterSessionSwitch(t *testing.T) {
 		}
 		if app.handle(Request{Op: "execute", ID: "task"}) == nil || w.Tasks[0].Status != "isolated" || w.ActiveSession().Tokens != 0 || w.ActiveSession().Calls != 0 {
 			t.Fatalf("task executed after losing %s permission", revoked)
+		}
+	}
+}
+
+func TestNewWorkspacePreservesGatewayFailureWithOneManualRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "busy", "detail": "Capacity exhausted test-secret"}})
+	}))
+	defer srv.Close()
+	app := open(t.TempDir())
+	defer app.db.Close()
+	for _, q := range []Request{
+		{Op: "create", Path: t.TempDir(), Text: "workspace"},
+		{Op: "gateway", Base: srv.URL, Key: "test-secret"},
+		{Op: "start", Text: "release"},
+		{Op: "step"},
+	} {
+		if err := app.handle(q); err != nil {
+			t.Fatal(q.Op, err)
+		}
+	}
+	s := app.w().ActiveSession()
+	first := s.Messages[len(s.Messages)-1]
+	if calls.Load() != 1 || !first.Retryable || first.MaxRetries != 1 {
+		t.Fatalf("expected one manual retry after one request, got %d requests and %+v", calls.Load(), first)
+	}
+	if err := app.handle(Request{Op: "again", Role: 0}); err != nil {
+		t.Fatal(err)
+	}
+	last := s.Messages[len(s.Messages)-1]
+	if last.Retryable || app.handle(Request{Op: "again", Role: 0}) == nil || calls.Load() != 2 {
+		t.Fatalf("allowed extra requests after retry: %d", calls.Load())
+	}
+	for _, m := range []Message{first, last} {
+		if !strings.Contains(m.Error, "HTTP 503：busy · Capacity exhausted") || !strings.Contains(m.Text, m.Error) || strings.Contains(m.Text, "test-secret") {
+			t.Fatalf("expected sanitized upstream detail: %+v", m)
 		}
 	}
 }

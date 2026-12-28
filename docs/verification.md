@@ -1,8 +1,38 @@
 # Council 实施与验收
 
+## 席位错误、GitHub 与启动
+
+2026-12-28。安装包信息见[交接记录](handoff.md)。桌面测试使用隔离的应用数据和 WebView2 目录。
+
+### 0.3.2 PR 验证包
+
+构建、解包和校验记录在 `work/pr-0.3.2/`。安装器和解包主程序均显示版本 0.3.2。17 项 Node 测试、Go 测试和 2 项 Rust 测试通过。未运行安装向导。
+
+- `offline.log` 记录 30 项桌面检查。覆盖模拟网关 503 详情、一次手动重试、未登录、代理断网和缺少 gh。详见 `work/v3-desktop/run-q9mWHT/result.json`。
+- `online.log` 记录 31 项检查。覆盖 0.3.1 测试会话恢复、真实 GitHub 账号、PR 轮询和文件差异。详见 `work/v3-desktop/run-xMMd3Y/result.json`。
+- `native.log` 记录 6 项原生窗口检查，启动时未发现可见终端。详见 `work/windows-local-fixes/native-YX8wao/report.json`。
+
+三份报告的主程序散列均与解包文件一致。未使用真实计费模型。Docker 不可用，验证了失败提示和重试。
+
+### 0.3.1 本机修复版
+
+以下日志位于 `work/desktop-1228/`。
+
+| 范围 | 实测结果 | 证据 |
+| --- | --- | --- |
+| 构建及单元测试 | `npm test` 通过 17 项 Node 测试和 Go 测试。Rust 2 项通过。Windows x64 NSIS 构建、解包、安装目录文件散列校验通过 | tests.log、rust.log、build.log、extract.log、hashes.txt、updated-hashes.txt |
+| 已安装程序 | 30 项桌面检查通过。隔离 gh 配置展示登录入口。模拟代理拒绝连接、移除测试进程 PATH 中的 gh 后，分别显示网络错误和安装提示。模型使用本机 HTTP、SSE 和离线适配器。503 原因可读，重试一次后保留原因并记录缺席 | installed.log、work/v3-desktop/run-de27fJ/result.json 及 07-api-error.png |
+| 真实 GitHub | 31 项桌面检查通过。旧程序创建测试会话，新程序恢复。通过本机已登录的 gh 只读访问 jianyunyi/council，检查账号、最近仓库、PR、文件差异、自动轮询、刷新和断开。模拟其他账号的仓库偏好验证清理行为 | online-final.log、work/v3-desktop/run-WBvwUP/result.json |
+| 设备授权 | 真实 gh 在独立配置下生成设备码，主视图显示验证码及授权页按钮，localStorage 未记录验证码。中断本次测试的登录子进程后按钮恢复。没有为新账号完成浏览器授权 | device-check.log、work/v3-desktop/run-4tdR5B/result.json |
+| Windows 启动 | 原安装版为控制台子系统，Win32 能连接控制台。更新后为 GUI 子系统，未创建控制台。原生窗口和目录选择器 6 项通过 | startup-comparison.json、native.log、work/windows-local-fixes/native-mNBRDk/report.json |
+
+最初两次迁移检查在旧版上查找新版的方案页和折叠按钮而超时。对应日志为 online.log 和 online-upgrade.log。改为旧版创建数据、新版验证界面后全部通过。两轮完整回归的页面错误、控制台错误和 CSP 违规均为零。未使用真实计费模型，未执行 GitHub 写操作，未运行安装向导。Docker 不可用，验证了失败提示和重试。
+
+复跑桌面用例时，给 `node tests/desktop/verify.mjs` 传入解包目录。隔离检查设置 `COUNCIL_TEST_GITHUB_ERRORS=1`。在线检查另开进程设置 `COUNCIL_TEST_GITHUB_REPO=jianyunyi/council` 和 `COUNCIL_TEST_GITHUB_POLL=1`，第二个目录参数传入备份目录以测试升级。
+
 ## 本地修复包
 
-本次包与散列见[交接记录](handoff.md)。证据路径相对仓库根目录，位于 Git 忽略的本机工作目录。
+上一轮包与散列见[交接记录](handoff.md#上一轮交付)。证据路径相对仓库根目录，位于 Git 忽略的本机工作目录。
 
 - `npm test` 通过 13 项 Node 测试和 Go 测试。`npm run desktop:build` 生成 Windows x64 NSIS 安装包。日志位于 `work/pr-desktop/`。
 - `node tests/desktop/verify.mjs work/pr-desktop/payload` 通过 27 项桌面检查。WebView2 加载本机禁止 iframe 嵌入的测试页面。桌面、手机、收起侧栏、平板和恢复桌面时，原生窗口四边与容器的偏差均小于一个物理像素。
