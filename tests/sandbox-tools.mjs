@@ -37,7 +37,11 @@ test("OpenAI sandbox tool calls roundtrip real results and count all request usa
     return { available: false, reason: "Docker Desktop 未启动" };
   });
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].tools.length, 2);
+  assert.equal(requests[0].tools.length, 6);
+  assert.deepEqual(
+    requests[0].tools.map((tool) => tool.function.name),
+    ['sandbox_status', 'sandbox_request_tests', 'workspace_list', 'workspace_read', 'workspace_search', 'web_fetch']
+  );
   assert.deepEqual(calls, [{ name: "sandbox_status", args: {} }]);
   assert.deepEqual(events.filter(event => event.ToolRound || event.AdditionalCall), [{ ToolRound: true, Usage: 10 }, { AdditionalCall: true }, { ToolRound: true, Usage: 12 }]);
   assert.equal(events.at(-1).Usage, 22);

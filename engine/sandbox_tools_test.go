@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +33,7 @@ func TestSandboxModelRoundTripAfterApproval(t *testing.T) {
 			Tools    []struct{ Function struct{ Name string } }
 			Messages []struct{ Role, Content string }
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) != 2 || request.Tools[0].Function.Name != "sandbox_status" {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) != 6 || request.Tools[0].Function.Name != "sandbox_status" {
 			t.Errorf("unexpected gateway request: %+v (%v)", request, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -160,5 +162,120 @@ func TestSandboxBridgeAuthenticationAndRedaction(t *testing.T) {
 	}
 	if body := post(bridge.Token, request, http.StatusOK); strings.Contains(body, key) || !strings.Contains(body, "已阻止显示") {
 		t.Fatalf("invalid credential protection: %s", body)
+	}
+}
+
+func TestWorkspaceReadSearchListWithoutDocker(t *testing.T) {
+	app := directTestApp(t)
+	w := app.w()
+	w.Path = t.TempDir()
+	w.Exclude = ".env,.env.*,**/*secret*"
+	if err := os.WriteFile(filepath.Join(w.Path, "README.md"), []byte("# Council Project\nLine two optimization\nLine three\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(w.Path, "src"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "src", "main.go"), []byte("package main\nfunc OptimizeTarget() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, ".env"), []byte("SECRET_KEY=should-not-leak\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "my-secret.txt"), []byte("top-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := containerReady
+	containerReady = func() bool { return false }
+	t.Cleanup(func() { containerReady = old })
+
+	sendRequests(t, app, Request{Op: "start", Text: "Analyze this project", Seats: []int{0}})
+
+	listed, err := app.sandboxTool("DeepSeek", sandboxCall{"workspace_list", json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := listed["files"].([]string)
+	joined := strings.Join(files, ",")
+	if !strings.Contains(joined, "README.md") || !strings.Contains(joined, "src/main.go") || strings.Contains(joined, ".env") || strings.Contains(joined, "secret") {
+		t.Fatalf("unexpected workspace_list result: %v", files)
+	}
+
+	readRes, err := app.sandboxTool("DeepSeek", sandboxCall{"workspace_read", json.RawMessage(`{"path":"README.md","start_line":2,"end_line":3}`)})
+	if err != nil || !strings.Contains(readRes["content"].(string), "Line two optimization") {
+		t.Fatalf("unexpected workspace_read result: %+v (%v)", readRes, err)
+	}
+	for _, blocked := range []string{`{"path":".env"}`, `{"path":"my-secret.txt"}`, `{"path":"../outside.txt"}`} {
+		if _, err := app.sandboxTool("DeepSeek", sandboxCall{"workspace_read", json.RawMessage(blocked)}); err == nil {
+			t.Fatalf("expected sensitive/traversal path %s to be rejected", blocked)
+		}
+	}
+
+	searchRes, err := app.sandboxTool("DeepSeek", sandboxCall{"workspace_search", json.RawMessage(`{"query":"OptimizeTarget"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := searchRes["matches"].([]map[string]any)
+	if len(matches) != 1 || matches[0]["path"] != "src/main.go" || matches[0]["line"] != 2 {
+		t.Fatalf("unexpected search matches: %+v", matches)
+	}
+
+	summary := workspaceSummary(w, "")
+	if !strings.Contains(summary, "src/main.go") || !strings.Contains(summary, "Council Project") || strings.Contains(summary, "should-not-leak") {
+		t.Fatalf("unexpected workspace summary: %s", summary)
+	}
+}
+
+func TestWebFetchPublicSecurityAndGitHubRepoExtraction(t *testing.T) {
+	app := directTestApp(t)
+	sendRequests(t, app, Request{Op: "start", Text: "Inspect repo URL", Seats: []int{0}})
+
+	for _, bad := range []string{
+		`{"url":"http://example.com"}`,
+		`{"url":"https://127.0.0.1/admin"}`,
+		`{"url":"https://192.168.1.10/"}`,
+		`{"url":"https://localhost:8080/"}`,
+		`{"url":"https://user:pass@example.com/"}`,
+	} {
+		if _, err := app.sandboxTool("DeepSeek", sandboxCall{"web_fetch", json.RawMessage(bad)}); err == nil {
+			t.Fatalf("expected private/unsafe url %s to be blocked", bad)
+		}
+	}
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jianyunyi/council":
+			io.WriteString(w, `{"full_name":"jianyunyi/council","description":"AI Council Desktop","language":"TypeScript","default_branch":"main","stargazers_count":42}`)
+		case "/repos/jianyunyi/council/contents/":
+			io.WriteString(w, `[{"name":"README.md","type":"file","path":"README.md"},{"name":"engine","type":"dir","path":"engine"}]`)
+		case "/repos/jianyunyi/council/readme":
+			io.WriteString(w, "# Council\nMulti-agent workbench")
+		case "/page":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<html><head><title>Doc Page</title><script>evil()</script></head><body><h1>Real Content</h1></body></html>`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ghSrv.Close()
+
+	oldAllow := webFetchAllowTestHTTP
+	oldAPI := githubAPIBase
+	webFetchAllowTestHTTP = true
+	githubAPIBase = ghSrv.URL
+	t.Cleanup(func() {
+		webFetchAllowTestHTTP = oldAllow
+		githubAPIBase = oldAPI
+	})
+
+	htmlRes, err := app.sandboxTool("DeepSeek", sandboxCall{"web_fetch", json.RawMessage(`{"url":"` + ghSrv.URL + `/page"}`)})
+	if err != nil || htmlRes["title"] != "Doc Page" || !strings.Contains(htmlRes["content"].(string), "Real Content") || strings.Contains(htmlRes["content"].(string), "evil()") {
+		t.Fatalf("unexpected web_fetch html result: %+v (%v)", htmlRes, err)
+	}
+
+	uParsed, _ := http.NewRequest(http.MethodGet, "https://github.com/jianyunyi/council", nil)
+	ghRes, ok := tryFetchGitHubRepo(newPublicWebClient(), uParsed.URL)
+	if !ok || ghRes["source"] != "github_repo" || ghRes["repo"] != "jianyunyi/council" || !strings.Contains(ghRes["readme"].(string), "Multi-agent workbench") {
+		t.Fatalf("unexpected GitHub repo fetch result: %+v (ok=%v)", ghRes, ok)
 	}
 }
