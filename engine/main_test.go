@@ -182,6 +182,8 @@ func TestCouncil(t *testing.T) {
 		if err != nil || strings.TrimSpace(status) != "?? check.mjs" {
 			t.Fatal(status, err)
 		}
+		deny(Request{Op: "inspect", ID: task.ID})
+		simulatePassedTest(t, a, &w.Tasks[taskIndex(w, task.ID)])
 		call(Request{Op: "inspect", ID: task.ID})
 	}
 	call(Request{Op: "commit", ID: w.Tasks[0].ID})
@@ -304,6 +306,7 @@ func TestCommitRequiresRoleCommitPermission(t *testing.T) {
 	if err := a.work(Request{Op: "execute", ID: task.ID}); err != nil {
 		t.Fatal(err)
 	}
+	simulatePassedTest(t, a, task)
 	if err := a.work(Request{Op: "inspect", ID: task.ID}); err != nil {
 		t.Fatal(err)
 	}

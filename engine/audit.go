@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -54,6 +53,3 @@ func idempotencyKey(s string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(s))))
 }
 func backoff(attempt int) time.Duration { return time.Duration(attempt+1) * 100 * time.Millisecond }
-func configureProcess(c *exec.Cmd) {
-	c.Env = append(os.Environ(), "MAGPIE_NO_ACCOUNTS=1", "MAGPIE_NO_KEYCHAIN=1")
-}

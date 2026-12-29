@@ -508,7 +508,7 @@ export async function respond(q, send = emit, executeTool) {
     let lastStatus = 0;
     let hadVisibleOutput = false;
     const forward = (event) => {
-      if (event?.Delta) hadVisibleOutput = true;
+      if (event?.Delta || event?.ToolCall) hadVisibleOutput = true;
       send(event);
     };
 
@@ -525,7 +525,7 @@ export async function respond(q, send = emit, executeTool) {
       const body = models ? null : chatBody(q, dialect);
       let usage = 0;
       let finalText = "";
-      const rounds = q.Tools ? Math.max(1, Math.min(8, q.RoundLimit ?? 1)) : 1;
+      const rounds = q.Tools ? Math.max(1, Math.min(8, (q.RoundLimit ?? 1) - (attempt - 1))) : 1;
       for (let round = 0; round < rounds; round++) {
         if (round) {
           compactStaleToolOutputs(body.messages, dialect, round);

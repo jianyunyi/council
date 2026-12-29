@@ -61,16 +61,6 @@ func (a *App) provider(q Request) error {
 	if q.Op == "provider-save" && (p.ID == "" || p.Name == "" || p.DefaultModel == "") {
 		return errors.New("请填写供应商 ID、名称与默认模型")
 	}
-	p.Endpoint = strings.TrimSpace(p.Endpoint)
-	if p.Endpoint != "" {
-		if strings.HasPrefix(p.Endpoint, "magpie://") {
-			if strings.ContainsAny(p.Endpoint, "@?#") {
-				return errors.New("Magpie 地址无效")
-			}
-		} else if _, err := validatedBase(p.Endpoint); err != nil {
-			return err
-		}
-	}
 	if p.APIBaseURL == "" {
 		p.APIBaseURL = p.Endpoint
 	}
@@ -78,7 +68,7 @@ func (a *App) provider(q Request) error {
 	if err != nil {
 		return err
 	}
-	p.APIBaseURL = base
+	p.APIBaseURL, p.Endpoint, p.EnvRef = base, base, ""
 	key := strings.TrimSpace(q.Key)
 	if key == "" && i >= 0 && w.Providers[i].APIBaseURL == base {
 		key = w.providerKeys[p.ID]

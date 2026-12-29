@@ -74,11 +74,18 @@ type Workspace struct {
 type workspaceJSON Workspace
 
 func (w *Workspace) UnmarshalJSON(data []byte) error {
-	var current workspaceJSON
+	current := workspaceJSON{MaxRetries: 1}
 	if err := json.Unmarshal(data, &current); err != nil {
 		return err
 	}
 	*w = Workspace(current)
+	for i := range w.Providers {
+		p := &w.Providers[i]
+		if p.APIBaseURL != "" {
+			p.Endpoint = p.APIBaseURL
+		}
+		p.EnvRef = ""
+	}
 	if len(w.Sessions) != 0 || w.ActiveSessionID != "" {
 		return nil
 	}
@@ -212,6 +219,7 @@ type App struct {
 	send      func(string)
 	sendTool  func(ToolTrace)
 	preview   string
+	proxy     localProxy
 }
 
 // Private fields are serialized only inside the encrypted SQLite snapshot.
@@ -277,6 +285,7 @@ func open(home string) *App {
 	} else if e != sql.ErrNoRows {
 		panic(e)
 	}
+	a.restoreAudit()
 	return a
 }
 func (a *App) w() *Workspace {
@@ -344,6 +353,15 @@ func (a *App) handle(q Request) error {
 			}
 		}
 		return errors.New("找不到工作区")
+	case "proxy-start":
+		if err := a.startProxy(); err != nil {
+			return err
+		}
+		a.preview = a.proxy.token
+		return nil
+	case "proxy-stop":
+		a.stopProxy()
+		return nil
 	case "gateway":
 		base := strings.TrimSpace(q.Base)
 		if base != "" {
@@ -351,6 +369,9 @@ func (a *App) handle(q Request) error {
 			if base, err = validatedBase(base); err != nil {
 				return err
 			}
+		}
+		if base != a.Base || strings.TrimSpace(q.Key) != "" {
+			a.stopProxy()
 		}
 		if base == "" {
 			a.key = ""
@@ -442,6 +463,14 @@ func (a *App) handle(q Request) error {
 		if q.MaxRetries != nil && (*q.MaxRetries < 0 || *q.MaxRetries > 5) {
 			return errors.New("最大重试次数须在 0~5 之间")
 		}
+		if mode := strings.TrimSpace(q.ContextMode); mode != "" {
+			switch mode {
+			case "summary", "last_only", "full":
+				w.ContextMode = mode
+			default:
+				return errors.New("上下文模式无效（支持 summary / last_only / full）")
+			}
+		}
 		w.MaxCalls = q.MaxCalls
 		w.MaxRounds = q.MaxRounds
 		w.MaxTokens = q.MaxTokens
@@ -450,14 +479,6 @@ func (a *App) handle(q Request) error {
 		}
 		if q.AutoRetry != nil {
 			w.AutoRetry = *q.AutoRetry
-		}
-		if mode := strings.TrimSpace(q.ContextMode); mode != "" {
-			switch mode {
-			case "summary", "last_only", "full":
-				w.ContextMode = mode
-			default:
-				return errors.New("上下文模式无效（支持 summary / last_only / full）")
-			}
 		}
 		w.Exclude = q.Text
 		a.save("议事设置", "")
@@ -505,6 +526,7 @@ func main() {
 	}
 	a := open(home)
 	defer a.db.Close()
+	defer a.stopProxy()
 	enc := json.NewEncoder(os.Stdout)
 	a.send = func(s string) { enc.Encode(map[string]string{"Delta": s}) }
 	a.sendTool = func(tc ToolTrace) { enc.Encode(map[string]any{"ToolCall": tc}) }
@@ -524,6 +546,6 @@ func main() {
 		if w := a.w(); w != nil {
 			w.Files = files(w)
 		}
-		enc.Encode(map[string]any{"State": a.State, "Error": reason, "Preview": a.preview, "Database": filepath.Join(a.home, "council.db"), "Documents": sessionDocuments(a.w())})
+		enc.Encode(map[string]any{"State": a.State, "ProxyAddress": a.proxy.address, "Error": reason, "Preview": a.preview, "Database": filepath.Join(a.home, "council.db"), "Documents": sessionDocuments(a.w())})
 	}
 }

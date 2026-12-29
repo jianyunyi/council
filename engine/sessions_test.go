@@ -144,7 +144,7 @@ func TestRetryPreservesRequestAndProvenanceAcrossRestart(t *testing.T) {
 	gateway := failedGateway(t)
 	home := t.TempDir()
 	app := open(home)
-	w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxTokens: 5000}
+	w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxRetries: 1, MaxTokens: 5000}
 	app.Spaces = []*Workspace{w}
 	for _, q := range []Request{
 		{Op: "start", Text: "original"},
@@ -177,7 +177,7 @@ func TestAutomaticRetryOnlyOnceAndFinalDecision(t *testing.T) {
 	gateway := failedGateway(t)
 	app := open(t.TempDir())
 	defer app.db.Close()
-	w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxTokens: 5000}
+	w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxRetries: 1, MaxTokens: 5000}
 	app.Spaces = []*Workspace{w}
 	call := func(q Request) {
 		t.Helper()
@@ -235,7 +235,7 @@ func TestRetryRechecksWorkspacePermissionsAndBudgetAfterSwitch(t *testing.T) {
 		t.Run(guard, func(t *testing.T) {
 			app := open(t.TempDir())
 			defer app.db.Close()
-			w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxTokens: 5000}
+			w := &Workspace{Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 8, MaxRetries: 1, MaxTokens: 5000}
 			app.Spaces = []*Workspace{w}
 			app.Base = gateway
 			for _, q := range []Request{{Op: "start", Text: "first"}, {Op: "step"}, {Op: "start", Text: "second"}} {

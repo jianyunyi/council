@@ -66,7 +66,7 @@ func (a *App) create(q Request) error {
 		Description: strings.TrimSpace(q.Description), AccentHex: q.AccentHex,
 		Roles: append([]Role(nil), defaultRoles...), MaxRounds: 3, MaxCalls: 12, MaxTokens: 10000,
 		MaxRetries: 1,
-		Exclude: ".env,.env.*,**/*secret*,**/*credential*,**/*token*",
+		Exclude:    ".env,.env.*,**/*secret*,**/*credential*,**/*token*",
 	}
 	a.Spaces = append(a.Spaces, w)
 	a.Current = len(a.Spaces) - 1
@@ -74,21 +74,25 @@ func (a *App) create(q Request) error {
 	return nil
 }
 func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeoutSec int) (string, error) {
-	text, _, err := a.askWithTools(route, stage, topic, context, limit, timeoutSec)
+	attempt := 1
+	text, _, err := a.askWithTools(route, stage, topic, context, limit, timeoutSec, &attempt)
 	return text, err
 }
-func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit, timeoutSec int) (string, []ToolTrace, error) {
+func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit, timeoutSec int, attempt *int) (string, []ToolTrace, error) {
 	if timeoutSec < 10 || timeoutSec > 300 {
 		timeoutSec = 90
 	}
 	autoRetries := 0
 	if w := a.w(); w != nil && w.AutoRetry && stage != "models" && w.MaxRetries > 0 {
-		autoRetries = min(5, w.MaxRetries)
+		autoRetries = max(0, min(5, w.MaxRetries)-(*attempt-1))
+		if session := w.ActiveSession(); session != nil && w.MaxCalls > 0 {
+			autoRetries = min(autoRetries, max(0, w.MaxCalls-session.Calls))
+		}
 	}
 	req := map[string]any{
 		"Base": route.base, "Key": route.key, "Provider": route.provider, "TimeoutSec": timeoutSec,
 		"AutoRetries": autoRetries,
-		"Model": route.role.Model, "Role": route.role.Name, "Skill": route.role.Skill,
+		"Model":       route.role.Model, "Role": route.role.Name, "Skill": route.role.Skill,
 		"Stage": stage, "Text": topic, "Context": context, "Limit": limit,
 	}
 	var toolState sync.Mutex
@@ -238,6 +242,12 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 			toolState.Unlock()
 		}
 		if v.RetryAttempt > 0 && stage != "models" {
+			*attempt++
+			if w := a.w(); w != nil && w.ActiveSession() != nil {
+				toolState.Lock()
+				w.ActiveSession().Calls++
+				toolState.Unlock()
+			}
 			a.send(fmt.Sprintf("（第 %d/%d 次自动重试：%s）\n", v.RetryAttempt, v.MaxRetries, v.Reason))
 		}
 		if v.Delta != "" && stage != "models" {
@@ -319,6 +329,14 @@ func (a *App) openDirect(index int) error {
 	return nil
 }
 
+func (s *Session) requestLimitReached(w *Workspace) bool {
+	return (w.MaxCalls > 0 && s.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && s.Tokens >= w.MaxTokens)
+}
+
+func (s *Session) budgetSummary() error {
+	return fmt.Errorf("已达到议事预算上限，已停止调度。累计 %d 轮、%d 次请求、%d tokens，已完成 %d/4 个议事阶段。", s.Round, s.Calls, s.Tokens, s.Step)
+}
+
 func (a *App) meeting(q Request) error {
 	w := a.w()
 	session := w.ActiveSession()
@@ -345,6 +363,12 @@ func (a *App) meeting(q Request) error {
 		if q.Text == "" || q.Text == "/stop" {
 			return errors.New("内容为空")
 		}
+		if q.Op == "chat" {
+			if (w.MaxRounds > 0 && session.Round >= w.MaxRounds) || session.requestLimitReached(w) {
+				return session.budgetSummary()
+			}
+			session.Round++
+		}
 		session.Messages = append(session.Messages, Message{Who: "我", Stage: "补充意见", Text: q.Text, At: now(), Issue: session.ID, ReplyTo: q.ReplyTo})
 		a.save("用户补充议事", hash(q.Text))
 		return nil
@@ -360,27 +384,14 @@ func (a *App) meeting(q Request) error {
 	if q.Op == "step" && (session.Approved || session.Step >= len(stages)) {
 		return errors.New("议事环节已结束")
 	}
-	if (w.MaxCalls > 0 && session.Calls >= w.MaxCalls) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) || (w.MaxTokens > 0 && session.Tokens >= w.MaxTokens) {
-		if q.Op != "step" {
-			return errors.New("已达到议事预算上限")
-		}
-		session.Step = len(stages)
-		session.Messages = append(session.Messages, Message{Who: "Council", Stage: "预算停止", Text: "达到议事预算上限，已停止调度。", At: now(), Issue: session.ID, Failed: true, Mode: "error"})
-		a.save("预算停止议事", "")
-		return nil
+	if session.requestLimitReached(w) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) {
+		return session.budgetSummary()
 	}
 
 	index, request := q.Role, session.Topic
 	var stage string
 	var delegated bool
-	maxRetries := w.MaxRetries
-	if maxRetries <= 0 {
-		// Preserve 1 default manual retry for unconfigured/legacy workspaces
-		maxRetries = 1
-	}
-	if maxRetries > 5 {
-		maxRetries = 5
-	}
+	maxRetries := min(5, max(0, w.MaxRetries))
 	attemptCount := 1
 	switch q.Op {
 	case "mention":
@@ -406,8 +417,8 @@ func (a *App) meeting(q Request) error {
 			return errors.New("无可重试席位")
 		}
 		last := &session.Messages[n-1]
-		if !last.Failed || !last.Retryable || last.RetryRole != index || last.Who != w.Roles[index].Name || last.Issue != session.ID {
-			return errors.New(fmt.Sprintf("已达最大重试次数（%d/%d）或当前没有可重试的失败席位", max(0, last.Attempts-1), maxRetries))
+		if max(1, last.Attempts) > maxRetries || !last.Failed || !last.Retryable || last.RetryRole != index || last.Who != w.Roles[index].Name || last.Issue != session.ID {
+			return fmt.Errorf("已达最大重试次数（%d/%d）或当前没有可重试的失败席位", max(0, last.Attempts-1), maxRetries)
 		}
 		stage = last.Stage
 		if last.Attempts > 0 {
@@ -415,8 +426,8 @@ func (a *App) meeting(q Request) error {
 		} else {
 			attemptCount = 2
 		}
-		if last.Delegated {
-			delegated = true
+		if last.Delegated || stage == "协同回应" {
+			delegated = last.Delegated
 			for i := n - 2; i >= 0; i-- {
 				prev := session.Messages[i]
 				if prev.Issue != session.ID {
@@ -468,7 +479,7 @@ func (a *App) meeting(q Request) error {
 		session.Messages = append(session.Messages, Message{Who: "我", Stage: userStage, Text: request, At: now(), Issue: session.ID, ReplyTo: q.ReplyTo})
 	} else if q.Op == "again" {
 		session.Messages[len(session.Messages)-1].Retryable = false
-	} else {
+	} else if q.Op == "step" {
 		session.Step++
 	}
 	r := w.Roles[index]
@@ -478,7 +489,7 @@ func (a *App) meeting(q Request) error {
 	if w.MaxTokens > 0 {
 		tokenLimit = min(10000, w.MaxTokens-session.Tokens)
 	}
-	answer, toolCalls, err := a.askWithTools(route, stage, request, contextOfForRequest(w, request), tokenLimit, q.TimeoutSec)
+	answer, toolCalls, err := a.askWithTools(route, stage, request, contextOfForRequest(w, request), tokenLimit, q.TimeoutSec, &attemptCount)
 	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated, ToolCalls: toolCalls}
 	if route.base == "" {
 		message.Mode = "demo"
@@ -504,13 +515,17 @@ func (a *App) meeting(q Request) error {
 		retriesUsed := attemptCount - 1
 		message.Failed, message.Mode = true, "error"
 		message.Error = reason
+		action = "席位失败"
 		message.Attempts = attemptCount
 		message.MaxRetries = maxRetries
-		if retriesUsed < maxRetries {
+		if session.requestLimitReached(w) {
+			message.Text = fmt.Sprintf("请求失败（原因：%s）。%s", reason, session.budgetSummary())
+		} else if maxRetries == 0 {
+			message.Text = fmt.Sprintf("请求失败，重试已关闭，已记录缺席。错误原因：%s", reason)
+		} else if retriesUsed < maxRetries {
 			remaining := maxRetries - retriesUsed
 			message.Retryable, message.RetryRole = true, index
 			message.Text = fmt.Sprintf("请求上游模型失败（原因：%s）。当前可继续手动重试（剩余 %d/%d 次）。", reason, remaining, maxRetries)
-			action = "席位失败"
 			if delegated {
 				action = "提及席位失败"
 			}
