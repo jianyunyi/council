@@ -61,7 +61,8 @@ interface BrowserViewProps {
   openUrlRequest?: { url: string; nonce: number } | null;
   aiBrowserActive?: boolean;
   aiBrowserSteps?: AiBrowserStep[];
-  onTakeoverAiBrowser?: () => void;
+  browserPaused?: boolean;
+  onBrowserControl?: (paused: boolean) => void;
   onSendToChat: (url: string, title: string) => void;
   onOpenSandbox: (agentId: string) => void;
 }
@@ -170,7 +171,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   openUrlRequest,
   aiBrowserActive = false,
   aiBrowserSteps = [],
-  onTakeoverAiBrowser,
+  browserPaused = false,
+  onBrowserControl,
   onSendToChat,
   onOpenSandbox,
 }) => {
@@ -192,7 +194,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [aiLogOpen, setAiLogOpen] = useState(false);
-  const aiControlActive = aiBrowserActive;
+  const aiControlActive = aiBrowserActive && !browserPaused;
   const aiSteps = aiBrowserSteps;
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => {
     try {
@@ -276,7 +278,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     const targetLabel = latest.label || 'browser-ai';
     const nextTitle = latest.title || deriveTitleFromUrl(nextUrl, agents);
     setTabs((prev) => {
-      const aiTab = prev.find((t) => t.fixedLabel === targetLabel || t.id === 'tab-ai');
+      const aiTab = prev.find((t) => t.fixedLabel === targetLabel);
       if (aiTab) {
         return prev.map((t) => {
           if (t.id !== aiTab.id) return t;
@@ -451,6 +453,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-[var(--surface-canvas)] overflow-hidden">
+      {browserPaused && <div role="status" className="flex justify-between items-center gap-2 px-3 py-2 text-xs bg-[var(--surface-panel)]">
+        <span>{t('你已接管浏览器，新的 AI 操作已暂停。', 'You have control. New AI actions are paused.')}</span>
+        <button type="button" className="font-medium underline" onClick={() => onBrowserControl?.(false)}>{t('恢复 AI 控制', 'Resume AI control')}</button>
+      </div>}
       {/* Tab Strip */}
       <div className="shrink-0 h-10 px-2 pt-1.5 bg-[var(--surface-panel)] border-b border-[var(--border-hairline)] flex items-end gap-1 overflow-x-auto no-scrollbar">
         {tabs.map((tab) => {
@@ -890,7 +896,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                       {aiControlActive && (
                         <button
                           type="button"
-                          onClick={() => onTakeoverAiBrowser?.()}
+                          onClick={() => onBrowserControl?.(true)}
                           className="px-2 py-0.5 rounded bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] font-medium cursor-pointer"
                         >
                           接管控制

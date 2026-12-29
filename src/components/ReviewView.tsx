@@ -385,7 +385,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             </section>
 
             {/* Live GitHub Check Summary or Multi-Model Cross-Review Trail */}
-            {pullRequest.source === 'github' && pullRequest.progress ? (
+            {pullRequest.source === 'local' && pullRequest.audit ? (
+              <section className="p-4 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)]">
+                <h2 className="font-semibold text-sm mb-2">{t('任务来源与操作记录', 'Task provenance and activity')}</h2>
+                <pre className="text-xs whitespace-pre-wrap break-all">{pullRequest.audit}</pre>
+              </section>
+            ) : pullRequest.source === 'github' && pullRequest.progress ? (
               <section className="p-4 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-[var(--text-primary)]">

@@ -1204,12 +1204,12 @@ export const MentionPickerComposer = React.forwardRef<
                   value={
                     enabledAgents.some((ag) => ag.id === selectedModel)
                       ? selectedModel
-                      : 'Magpie Quorum (4 Models)'
+                      : 'all-seats'
                   }
                   onChange={onSelectModel}
                   options={[
                     {
-                      value: 'Magpie Quorum (4 Models)',
+                      value: 'all-seats',
                       label: t(`全员协作 (${enabledAgents.length})`, `Quorum (${enabledAgents.length})`),
                       description: t('所有已激活模型协同分工', 'All active AI roles collaborate'),
                       badge: t('自动', 'Auto'),

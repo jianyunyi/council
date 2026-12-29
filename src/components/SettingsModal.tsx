@@ -16,8 +16,6 @@ import {
   Plus,
   Trash2,
   Download,
-  LogIn,
-  LogOut,
   Sun,
   Moon,
   Server,
@@ -66,8 +64,8 @@ interface SettingsModalProps {
   onSaveProvider: (providerId: string, key: string) => Promise<void>;
   onFetchProviderModels: (provider: Partial<AiProviderConfig>, key: string) => Promise<string[]>;
   account: UserAccount | null;
-  onOpenAuth: (mode: 'login' | 'register') => void;
-  onSignOut: () => void;
+  onOpenProfile: () => void;
+  onClearProfile: () => void;
 }
 
 interface SettingMeta {
@@ -155,14 +153,14 @@ const SETTING_ITEMS: SettingMeta[] = [
     commonly: true,
     title: '默认议事协作模式',
     titleEn: 'Default Quorum Mode',
-    description: '新发起多模型讨论时默认采用的 Magpie 路由策略。',
-    descriptionEn: 'Default Magpie routing strategy when starting new multi-model sessions.',
+    description: '新发起多模型讨论时默认采用的 选席策略。',
+    descriptionEn: 'Default seat selection when starting new multi-model sessions.',
     control: {
       type: 'select',
       options: [
-        { value: 'quorum-4', label: '全员共议 (Quorum 4)', labelEn: 'Full Quorum (4 Models)' },
+        { value: 'quorum-4', label: '全员共议', labelEn: 'Full quorum' },
         { value: 'lead-only', label: '主程领航 (Lead Only)', labelEn: 'Lead Only' },
-        { value: 'round-robin', label: '轮询评审 (Round Robin)', labelEn: 'Round Robin' },
+        { value: 'round-robin', label: '轮询评审（尚未接入）', labelEn: 'Round Robin (unavailable)' },
       ],
     },
   },
@@ -267,10 +265,10 @@ const SETTING_ITEMS: SettingMeta[] = [
     key: 'autoRunTests',
     section: 'sandbox',
     category: 'sandbox',
-    title: '生成 Diff 后自动跑测',
+    title: '自动运行隔离测试',
     titleEn: 'Auto-Run Sandbox Tests',
-    description: '在推送至 Shared Workspace 前自动触发沙盒单元测试检查。',
-    descriptionEn: 'Automatically run sandbox unit checks before syncing to Shared Workspace.',
+    description: '在沙盒核对命令后，点击运行测试。',
+    descriptionEn: 'Review and run the command in the sandbox.',
     control: { type: 'boolean' },
   },
   {
@@ -317,20 +315,9 @@ const SETTING_ITEMS: SettingMeta[] = [
     control: { type: 'boolean' },
   },
 
-  // Magpie Gateway
-  {
-    key: 'magpieBaseUrl',
-    section: 'magpie',
-    category: 'sandbox',
-    title: 'Magpie 网关地址',
-    titleEn: 'Magpie Gateway URL',
-    description: '统一转发多模型 API 与工作区上下文的本地/内网网关端点。',
-    descriptionEn: 'Gateway base endpoint routing multi-model API calls and workspace context.',
-    control: { type: 'text', placeholder: 'http://localhost:3100/v1/magpie' },
-  },
   {
     key: 'requestTimeoutSec',
-    section: 'magpie',
+    section: 'gateway',
     category: 'sandbox',
     title: '模型请求超时时间',
     titleEn: 'Model Request Timeout',
@@ -340,15 +327,23 @@ const SETTING_ITEMS: SettingMeta[] = [
   },
   {
     key: 'sseBufferSize',
-    section: 'magpie',
+    section: 'gateway',
     category: 'sandbox',
     title: 'SSE 流式缓冲大小',
     titleEn: 'SSE Ring Buffer Size',
-    description: 'Magpie 流式事件转发的环形缓冲区槽位上限。',
-    descriptionEn: 'Slot capacity of the Magpie SSE streaming ring buffer.',
+    description: '流式事件转发的环形缓冲区槽位上限。',
+    descriptionEn: 'Slot capacity of the SSE streaming ring buffer.',
     control: { type: 'number', min: 64, max: 4096, step: 64, unit: 'slots', unitEn: 'slots' },
   },
 ];
+
+const fixedRules: Partial<Record<keyof WorkspaceSettings, [string, string]>> = {
+  defaultPermission: ['只读，按角色单独授权', 'Read only until granted per role'],
+  requirePrApproval: ['始终需要用户确认', 'User confirmation required'],
+  autoRunTests: ['每次运行前由用户授权', 'Approve each test run'],
+  worktreeRoot: ['共享仓库旁的 .<仓库名>-council/worktrees', '.<repo>-council/worktrees beside the repository'],
+};
+const inactive = new Set<keyof WorkspaceSettings>(['autoSuggestParallel', 'showCostDelta', 'sseBufferSize']);
 
 const CATEGORIES: {
   id: SettingsCategory;
@@ -362,7 +357,7 @@ const CATEGORIES: {
   { id: 'providers', label: 'AI 模型供应商', labelEn: 'AI Providers', icon: PlugZap },
   { id: 'sandbox', label: '沙盒与权限', labelEn: 'Sandbox & Guard', icon: ShieldCheck },
   { id: 'gantt', label: '工作树与甘特图', labelEn: 'Worktree & Gantt', icon: GanttChartSquare },
-  { id: 'account', label: '账户与备份', labelEn: 'Account & Backup', icon: UserRound },
+  { id: 'account', label: '个人资料与备份', labelEn: 'Profile & Backup', icon: UserRound },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -382,8 +377,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveProvider,
   onFetchProviderModels,
   account,
-  onOpenAuth,
-  onSignOut,
+  onOpenProfile,
+  onClearProfile,
 }) => {
   const { locale, t } = useI18n();
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
@@ -442,7 +437,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const modifiedKeys = useMemo(() => {
     const keys = new Set<keyof WorkspaceSettings>();
     (Object.keys(DEFAULT_SETTINGS) as (keyof WorkspaceSettings)[]).forEach((k) => {
-      if (settings[k] !== DEFAULT_SETTINGS[k]) keys.add(k);
+      if (!fixedRules[k] && !inactive.has(k) && settings[k] !== DEFAULT_SETTINGS[k]) keys.add(k);
     });
     return keys;
   }, [settings]);
@@ -479,7 +474,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {
           theme,
           account: account ? { name: account.name, email: account.email, handle: account.handle } : null,
-          settings,
+          settings: Object.fromEntries(SETTING_ITEMS.filter(({key}) => !inactive.has(key) && !fixedRules[key]).map(({key}) => [key, settings[key]])),
           providers: providers.map((p) => ({
             id: p.id,
             name: p.name,
@@ -616,6 +611,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const renderSettingControl = (item: SettingMeta) => {
+    const rule = fixedRules[item.key];
+    if (rule) return <span className="text-xs text-[var(--text-secondary)]">{t('固定规则', 'Fixed rule')} · {t(...rule)}</span>;
+    if (inactive.has(item.key)) return <span className="text-xs text-[var(--text-muted)]">{t('尚未接入，当前不生效', 'Unavailable in this version')}</span>;
     const value = settings[item.key];
 
     if (item.control.type === 'boolean') {
@@ -1438,7 +1436,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {/* Account & Backup Section */}
+                {/* Profile & Backup Section */}
                 {showAccountSection && (
                   <div className="space-y-6">
                     <div className="p-4 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-4">
@@ -1446,51 +1444,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <UserAvatar account={account} size="lg" rounded="squircle" showStatusDot />
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                            {account ? account.name : t('未登录 · 默认工作区', 'Guest · Default Workspace')}
+                            {account ? account.name : t('本地访客', 'Local guest')}
                           </div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
                             {account
-                              ? `${account.email} · ${account.handle} · ${account.role}`
-                              : t('登录后将在工作区左下角显示你的账户身份', 'Sign in to display your workspace identity')}
+                              ? [account.email, account.handle].filter(Boolean).join(' · ')
+                              : t('设置此设备上的显示名称', 'Set your display name on this device')}
                           </div>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        {account ? (
-                          <button
-                            type="button"
-                            onClick={onSignOut}
-                            className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--surface-card)] border border-[var(--border-hairline)] text-rose-600 dark:text-rose-400 hover:bg-[var(--surface-hover)] cursor-pointer"
-                          >
-                            <LogOut className="w-3.5 h-3.5" />
-                            <span>{t('退出登录', 'Sign Out')}</span>
-                          </button>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenAuth('login');
-                              }}
-                              className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--surface-card)] border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                            >
-                              <LogIn className="w-3.5 h-3.5" />
-                              <span>{t('登录', 'Sign In')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenAuth('register');
-                              }}
-                              className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-900 text-white dark:bg-[#00C29F] dark:text-[#0B0C0E] cursor-pointer"
-                            >
-                              <span>{t('注册账户', 'Create Account')}</span>
-                            </button>
-                          </>
-                        )}
+                        <button type="button" className="px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-[var(--surface-hover)] cursor-pointer" onClick={() => { onClose(); onOpenProfile(); }}>
+                          {account ? t('编辑个人资料', 'Edit profile') : t('设置个人资料', 'Set up profile')}
+                        </button>
+                        {account && <button type="button" className="px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-[var(--surface-hover)] cursor-pointer text-rose-600 dark:text-rose-400" onClick={() => { onClearProfile(); }}>
+                          {t('清除本地资料', 'Clear local profile')}
+                        </button>}
                       </div>
                     </div>
 

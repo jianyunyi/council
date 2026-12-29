@@ -125,10 +125,10 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({
             <div className="p-3 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] space-y-1">
               <div className="flex items-center gap-1.5 text-[var(--text-muted)]">
                 <Cpu className="w-3.5 h-3.5 text-teal-600 dark:text-[#00C29F]" />
-                <span>Magpie API Route</span>
+                <span>模型地址</span>
               </div>
               <div className="font-mono font-medium text-[var(--text-primary)] truncate">
-                {agent.magpieRoute}
+                {agent.modelRoute}
               </div>
             </div>
 

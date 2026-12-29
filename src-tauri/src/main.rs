@@ -99,7 +99,7 @@ fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> 
 fn main() {
     let commands: fn(tauri::ipc::Invoke) -> bool =
         tauri::generate_handler![
-            engine_request, pick_workspace_folder, browser::browser_view,
+            engine_request, pick_workspace_folder, browser::browser_view, browser::browser_user_control,
             github::github_account, github::github_login, github::github_pulls,
             github::github_pr_files, github::github_open_device,
         ];

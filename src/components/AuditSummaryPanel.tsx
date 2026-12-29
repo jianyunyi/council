@@ -101,7 +101,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       actionCounts.set(ev.Action, (actionCounts.get(ev.Action) || 0) + 1);
-      if (i > 0 && ev.Prev !== events[i - 1].Hash) {
+      if (!ev.Hash || ev.Prev !== (i > 0 ? events[i - 1].Hash : '')) {
         chainBroken += 1;
       }
     }
@@ -154,7 +154,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
       `单会话预算策略：请求=${formatCap(maxCalls)}，Tokens=${formatCap(maxTokens)}，轮次=${formatCap(maxRounds)}`,
       `任务交付：总 ${summary.totalTasks}（已合入 ${summary.mergedTasks}，已测试 ${summary.testedTasks}，已写入 ${summary.writtenTasks}），涉及文件 ${summary.touchedFilesCount} 个`,
       `工具调用审计：${summary.toolAuditCount} 次`,
-      `审计事件链：${summary.totalEvents} 条，完整性=${summary.chainValid ? '完整' : `异常(${summary.chainBroken})`}，最新时间=${summary.latestAt}`,
+      `审计事件链：${summary.totalEvents} 条，链接连续性=${summary.chainValid ? '连续' : `异常(${summary.chainBroken})`}，最新时间=${summary.latestAt}`,
       `动作分布：${summary.sortedActions.map(([a, c]) => `${a}(${c})`).join(' / ') || '无'}`,
     ];
     void copySummaryToClipboard(lines.join('\n')).then((ok) => {
@@ -187,8 +187,8 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
               }`}
             >
               {summary.chainValid
-                ? `哈希链完整 (${summary.totalEvents} 条)`
-                : `哈希链异常 (${summary.chainBroken} 处)`}
+                ? `事件链接连续 (${summary.totalEvents} 条)`
+                : `事件链接异常 (${summary.chainBroken} 处)`}
             </span>
           </div>
           <button

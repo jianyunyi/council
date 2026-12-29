@@ -30,7 +30,7 @@ import { SandboxView } from './components/SandboxView';
 import { WorktreeView } from './components/WorktreeView';
 import { DesignSpecView } from './components/DesignSpecView';
 import { NewSessionModal } from './components/NewSessionModal';
-import { MagpieModal } from './components/MagpieModal';
+import { RoleManagerModal } from './components/RoleManagerModal';
 import { AgentDetailModal } from './components/AgentDetailModal';
 import { CreateWorkspaceModal } from './components/CreateWorkspaceModal';
 
@@ -56,7 +56,7 @@ export default function App({onExit}: {onExit: () => void}) {
   const [messages, setMessages] = useState<DeliberationMessage[]>(INITIAL_MESSAGES);
 
   const [composerDraft, setComposerDraft] = useState('');
-  const [selectedModel, setSelectedModel] = useState('Magpie Quorum (4 Models)');
+  const [selectedModel, setSelectedModel] = useState('all-seats');
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingStepIndex, setStreamingStepIndex] = useState(0);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
@@ -66,7 +66,7 @@ export default function App({onExit}: {onExit: () => void}) {
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [summonModalOpen, setSummonModalOpen] = useState(false);
-  const [magpieModalOpen, setMagpieModalOpen] = useState(false);
+  const [roleManagerModalOpen, setRoleManagerModalOpen] = useState(false);
   const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
   const [createWorkspaceAgentId, setCreateWorkspaceAgentId] = useState<string | null>(null);
 
@@ -191,7 +191,7 @@ export default function App({onExit}: {onExit: () => void}) {
         senderName: responder.name,
         senderHandle: responder.handle,
         model:
-          directAgent || selectedModel === 'Magpie Quorum (4 Models)'
+          directAgent || selectedModel === 'all-seats'
             ? responder.model
             : selectedModel,
         phase: hasSkill ? 'evaluation' : 'review',
@@ -202,7 +202,7 @@ export default function App({onExit}: {onExit: () => void}) {
         steps: [
           {
             id: `st-${Date.now()}-1`,
-            label: `Read Shared Workspace files via ${responder.magpieRoute}`,
+            label: `Read Shared Workspace files via ${responder.modelRoute}`,
             status: 'done',
             duration: '2.1s',
           },
@@ -574,7 +574,7 @@ export default function App({onExit}: {onExit: () => void}) {
               {
                 id: 'seed-s1',
                 label: dmFallbackAgent
-                  ? `Mounted Shared Workspace context (${dmFallbackAgent.magpieRoute})`
+                  ? `Mounted Shared Workspace context (${dmFallbackAgent.modelRoute})`
                   : `Synced Shared Workspace context for #${activeChannel.name}`,
                 status: 'done' as const,
                 duration: '5s',
@@ -692,7 +692,7 @@ export default function App({onExit}: {onExit: () => void}) {
             onChangePermission={handleChangePermission}
             activeView={activeView}
             onSelectView={(v) => handleSelectView(v)}
-            onOpenMagpieModal={() => setMagpieModalOpen(true)}
+            onOpenRoleManagerModal={() => setRoleManagerModalOpen(true)}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           />
@@ -829,9 +829,9 @@ export default function App({onExit}: {onExit: () => void}) {
               onChangePermission={handleChangePermission}
               activeView={activeView}
               onSelectView={(v) => handleSelectView(v)}
-              onOpenMagpieModal={() => {
+              onOpenRoleManagerModal={() => {
                 setLeftDrawerOpen(false);
-                setMagpieModalOpen(true);
+                setRoleManagerModalOpen(true);
               }}
               theme={theme}
               onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -880,10 +880,10 @@ export default function App({onExit}: {onExit: () => void}) {
         onCreateSession={handleCreateSession}
       />
 
-      <MagpieModal
-        isOpen={magpieModalOpen}
+      <RoleManagerModal
+        isOpen={roleManagerModalOpen}
         agents={agents}
-        onClose={() => setMagpieModalOpen(false)}
+        onClose={() => setRoleManagerModalOpen(false)}
         onToggleModelInWorkspace={handleToggleModelInWorkspace}
         onChangePermission={handleChangePermission}
         onInspectAgent={(id) => setInspectedAgentId(id)}

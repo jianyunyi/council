@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy } from 'lucide-react';
+import { isAppReducedMotion } from '../utils/motion';
 
 interface CopyStreamButtonProps {
   text: string;
@@ -30,14 +31,6 @@ const SWEEP_START_MS = 720;
 const SWEEP_DURATION_MS = 560;
 const DONE_HOLD_MS = 2400;
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
-}
-
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
   try {
@@ -56,10 +49,12 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     area.style.left = '-9999px';
     area.style.opacity = '0';
     document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    area.remove();
-    return ok;
+    try {
+      area.select();
+      return document.execCommand('copy');
+    } finally {
+      area.remove();
+    }
   } catch {
     return false;
   }
@@ -152,21 +147,26 @@ export const CopyStreamButton: React.FC<CopyStreamButtonProps> = ({
     };
   }, []);
 
-  const handleCopy = () => {
+  const [copyFailed, setCopyFailed] = useState(false);
+  const handleCopy = async () => {
     if (disabled || !text) return;
-    void copyTextToClipboard(text);
+    const ok = await copyTextToClipboard(text);
+    if (!buttonRef.current) return;
+    setCopyFailed(!ok);
 
     if (resetTimerRef.current !== null) {
       window.clearTimeout(resetTimerRef.current);
       resetTimerRef.current = null;
     }
     stopAnimation();
+    setCopied(false);
+    if (!ok) return;
 
     const container = containerRef.current;
     const source = sourceRef.current;
     const btn = buttonRef.current;
 
-    if (prefersReducedMotion() || !container || !source || !btn) {
+    if (isAppReducedMotion() || !container || !source || !btn) {
       setCopied(true);
       resetTimerRef.current = window.setTimeout(() => setCopied(false), DONE_HOLD_MS);
       return;
@@ -335,12 +335,12 @@ export const CopyStreamButton: React.FC<CopyStreamButtonProps> = ({
       onClick={handleCopy}
       disabled={disabled || !text}
       aria-label={ariaLabel}
-      title={copied ? '已复制' : title}
+      title={copyFailed ? '复制失败，请重试' : copied ? '已复制' : title}
       className={`press-scale inline-flex items-center justify-center rounded-full bg-[var(--fill-2)] hover:bg-[var(--fill-3)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer transition-transform duration-150 ${
         copied ? 'scale-105 text-emerald-600 dark:text-[#3ce085]' : ''
       } ${sizeClass} ${className}`}
     >
-      {copied ? (
+      {copyFailed ? <span role="status">复制失败</span> : copied ? (
         <svg
           viewBox="0 0 24 24"
           fill="none"

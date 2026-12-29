@@ -112,7 +112,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
 
           <div>
             <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
-              Participating Magpie Models ({selectedIds.length} selected)
+              Participating roles ({selectedIds.length} selected)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {selectableAgents.map((agent) => {

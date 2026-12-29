@@ -1,9 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Settings,
-  LogIn,
-  UserPlus,
-  LogOut,
   PlugZap,
   ChevronUp,
   Sun,
@@ -23,9 +20,9 @@ interface AccountDockProps {
   onToggleTheme?: () => void;
   connectedProviderCount: number;
   totalProviderCount: number;
-  onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenProfile: () => void;
   onOpenSettings: (category?: SettingsCategory) => void;
-  onSignOut: () => void;
+  onClearProfile: () => void;
 }
 
 export const AccountDock: React.FC<AccountDockProps> = ({
@@ -36,9 +33,9 @@ export const AccountDock: React.FC<AccountDockProps> = ({
   onToggleTheme,
   connectedProviderCount,
   totalProviderCount,
-  onOpenAuth,
+  onOpenProfile,
   onOpenSettings,
-  onSignOut,
+  onClearProfile,
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -65,7 +62,7 @@ export const AccountDock: React.FC<AccountDockProps> = ({
   const popover = open && (
     <div
       role="menu"
-      aria-label={t('账户与设置菜单', 'Account & settings menu')}
+      aria-label={t('个人资料与设置菜单', 'Account & settings menu')}
       className={`animate-popover-in absolute w-60 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-hairline)] overflow-hidden z-50 ${
         variant === 'floating'
           ? 'bottom-full mb-2 left-0'
@@ -76,10 +73,10 @@ export const AccountDock: React.FC<AccountDockProps> = ({
     >
       <div className="px-3.5 py-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]">
         <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-          {account ? account.name : t('未登录 · 默认工作区', 'Guest · Default Workspace')}
+          {account ? account.name : t('本地访客', 'Local guest')}
         </div>
         <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-          {account ? account.email : t('登录以同步显示工作区负责人身份', 'Sign in to sync your workspace profile')}
+          {account ? account.email || account.handle : t('设置此设备上的显示名称', 'Set your display name on this device')}
         </div>
       </div>
 
@@ -140,47 +137,12 @@ export const AccountDock: React.FC<AccountDockProps> = ({
       </div>
 
       <div className="p-1.5 border-t border-[var(--border-hairline)] space-y-0.5">
-        {account ? (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onSignOut();
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-[var(--surface-hover)] cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{t('退出登录', 'Sign Out')}</span>
-          </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onOpenAuth('login');
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-            >
-              <LogIn className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-              <span>{t('登录', 'Sign In')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onOpenAuth('register');
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-teal-700 dark:text-[#00C29F] hover:bg-[var(--surface-hover)] cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{t('注册账户', 'Create Account')}</span>
-            </button>
-          </>
-        )}
+        <button type="button" role="menuitem" className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-[var(--surface-hover)] cursor-pointer" onClick={() => { setOpen(false); onOpenProfile(); }}>
+          {account ? t('编辑个人资料', 'Edit profile') : t('设置个人资料', 'Set up profile')}
+        </button>
+        {account && <button type="button" role="menuitem" className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-[var(--surface-hover)] cursor-pointer text-rose-600 dark:text-rose-400" onClick={() => { setOpen(false); onClearProfile(); }}>
+          {t('清除本地资料', 'Clear local profile')}
+        </button>}
       </div>
     </div>
   );
@@ -198,7 +160,7 @@ export const AccountDock: React.FC<AccountDockProps> = ({
         >
           <UserAvatar account={account} size="xs" rounded="full" showStatusDot />
           <span className="text-xs font-medium max-w-[104px] truncate">
-            {account ? account.name : t('账户与设置', 'Account')}
+            {account ? account.name : t('个人资料与设置', 'Account')}
           </span>
           <Settings className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         </button>
@@ -218,8 +180,8 @@ export const AccountDock: React.FC<AccountDockProps> = ({
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          title={account ? `${account.name} (${account.handle})` : t('账户 · 登录 / 注册', 'Account · Sign In / Register')}
-          aria-label={t('账户菜单', 'Account menu')}
+          title={account ? `${account.name} (${account.handle})` : t('本地个人资料', 'Local profile')}
+          aria-label={t('个人资料菜单', 'Account menu')}
           className="press-scale w-10 h-10 rounded-[13px] bg-[var(--fill-1)] hover:bg-[var(--fill-2)] flex items-center justify-center text-xs font-semibold text-[var(--text-primary)] cursor-pointer transition-colors"
         >
           <UserAvatar account={account} size="md" rounded="squircle" showStatusDot />
@@ -254,7 +216,7 @@ export const AccountDock: React.FC<AccountDockProps> = ({
           <UserAvatar account={account} size="md" rounded="squircle" showStatusDot />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-              {account ? account.name : t('登录 / 注册', 'Sign In / Register')}
+              {account ? account.name : t('个人资料', 'Profile')}
             </div>
             <div className="text-[11px] text-[var(--text-muted)] truncate tabular-nums">
               {account
@@ -275,8 +237,8 @@ export const AccountDock: React.FC<AccountDockProps> = ({
             onClick={onToggleTheme}
             title={
               theme === 'dark'
-                ? t('切换为浅色主题（登录后请在设置中调整）', 'Switch to light theme')
-                : t('切换为深色主题（登录后请在设置中调整）', 'Switch to dark theme')
+                ? t('切换为浅色主题', 'Switch to light theme')
+                : t('切换为深色主题', 'Switch to dark theme')
             }
             aria-label={
               theme === 'dark'

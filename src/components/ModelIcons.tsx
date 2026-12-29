@@ -166,7 +166,7 @@ export const OllamaIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   </svg>
 );
 
-export const MagpieIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+export const ModelRouteIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
     <path
       d="M4 17L10.5 7.5L14.5 11L20 5.5L16.5 15.5L11 14L7.5 18.5L4 17Z"
@@ -268,5 +268,5 @@ export const ModelBadgeIcon: React.FC<{ modelKey: string; className?: string }> 
   if (key.includes('glm') || key.includes('zhipu') || key.includes('codegeex')) return <GlmIcon className={className} />;
   if (key.includes('grok') || key.includes('xai')) return <GrokIcon className={className} />;
   if (key.includes('ollama') || key.includes('llama') || key.includes('local')) return <OllamaIcon className={className} />;
-  return <MagpieIcon className={className} />;
+  return <ModelRouteIcon className={className} />;
 };
