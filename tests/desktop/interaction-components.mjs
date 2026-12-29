@@ -15,12 +15,19 @@ import { createRoot } from 'react-dom/client';
 import '/src/index.css';
 import { SettingsModal } from '/src/components/SettingsModal.tsx';
 import { MorphSelect } from '/src/components/MorphSelect.tsx';
+import { CopyStreamButton } from '/src/components/CopyStreamButton.tsx';
 import { DEFAULT_PROVIDERS, DEFAULT_SETTINGS } from '/src/types/settings.ts';
 function Fixture() {
   const [providers, setProviders] = useState([DEFAULT_PROVIDERS[0]]);
   const [category, setCategory] = useState('providers');
   const [settingsOpen, setSettingsOpen] = useState(location.hash !== '#menu');
   const [value, setValue] = useState('0');
+  const card = React.useRef(null);
+  const source = React.useRef(null);
+  if (location.hash === '#copy') return <div ref={card}>
+    <span ref={source}>示例文本</span>
+    <CopyStreamButton text="示例文本" containerRef={card} sourceRef={source}/>
+  </div>;
   window.calls ??= [];
   window.showAppearance = () => setCategory('appearance');
   const toggle = (id, connected) => {
@@ -39,7 +46,7 @@ function Fixture() {
       theme="light" onToggleTheme={() => {}} settings={DEFAULT_SETTINGS} onUpdateSettings={() => {}}
       onResetSettings={() => {}} providers={providers} onToggleProvider={toggle} onUpdateProvider={() => {}}
       onAddProvider={async () => {}} onRemoveProvider={async () => {}} onSaveProvider={async () => {}}
-      onFetchProviderModels={async () => ['model']} account={null} onOpenAuth={() => {}} onSignOut={() => {}} />
+      onFetchProviderModels={async () => ['model']} account={null} onOpenProfile={() => {}} onClearProfile={() => {}} />
     {!settingsOpen && <div style={{position:'fixed',right:20,bottom:14}}>
       <MorphSelect ariaLabel="Review model" placement="up" menuMinWidth={240} value={value}
         onChange={setValue} options={Array.from({length:14}, (_,i)=>({value:String(i),label:'Model '+i,description:'Review role '+i}))}/>
@@ -123,6 +130,24 @@ try {
   assert.equal(await page.getByText(/重播开场动画|Replay Intro/).count(),0);
   await page.screenshot({ path: resolve(evidence, '02-appearance.png') });
   report.checks.push('Appearance settings no longer offer intro replay');
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await page.goto(base + '#copy');
+  await page.reload();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async () => { throw Error('denied'); }}});
+    document.execCommand = () => false;
+  });
+  const copy = page.getByRole('button', {name: 'Copy message'});
+  await copy.click();
+  await page.getByTitle('复制失败，请重试').waitFor();
+  assert.equal(await copy.getByRole('status').innerText(), '复制失败');
+  assert.equal(await page.locator('textarea, canvas').count(), 0);
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await copy.click();
+  await page.getByTitle('已复制').waitFor();
+  assert.equal(await page.evaluate(() => window.copied), '示例文本');
+  assert.equal(await page.locator('canvas, [role=status]').count(), 0);
+  report.checks.push('Clipboard denial, cleanup, successful retry and reduced motion');
   assert.deepEqual(report.errors, []);
   report.status = 'passed';
 } catch (error) {

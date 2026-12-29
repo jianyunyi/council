@@ -185,7 +185,7 @@ const IncomingAiBubbleBody: React.FC<IncomingAiBubbleBodyProps> = ({
   const errorMeta = msg.liveMeta?.mode === 'error' ? msg.liveMeta : undefined;
   const copyText = errorMeta && errorMeta.errorReason && !msg.content.includes(errorMeta.errorReason)
     ? `${msg.content}\n${errorMeta.errorReason}`
-    : msg.content;
+    : msg.originalText ?? msg.content;
   const retriesLeft = (errorMeta?.maxRetries ?? 1) - ((errorMeta?.attempts ?? 1) - 1);
   const shouldStreamRef = useRef(
     Boolean(!errorMeta && msg.isStreaming && !hasCompletedStream(msg.id))

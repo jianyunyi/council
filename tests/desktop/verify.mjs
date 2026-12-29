@@ -47,6 +47,22 @@ const partial = '第一段已到达';
 const final = '，第二段已合并。';
 const release = Promise.withResolvers();
 const server = createServer(async (req, res) => {
+  if (req.url === '/forward/models') {
+    assert.equal(req.headers.authorization, 'Bearer upstream-fixture');
+    res.writeHead(200, {'Content-Type':'application/json'});
+    return res.end(JSON.stringify({data:[{id:'forwarded-model'}]}));
+  }
+  if (req.url === '/browser-tool/chat/completions') {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const tool = body.messages.find(m => m.role === 'tool');
+    const message = tool ? {content:tool.content.includes('用户已接管') ? 'control-paused' : tool.content.includes('Council protected A') ? 'control-ok' : 'control-error'} : {
+      tool_calls:[{id:'native-nav',type:'function',function:{name:'browser_navigate',arguments:JSON.stringify({url:`http://127.0.0.1:${server.address().port}/browser/a`})}}],
+    };
+    res.writeHead(200, {'Content-Type':'application/json'});
+    return res.end(JSON.stringify({choices:[{message,finish_reason:tool?'stop':'tool_calls'}],usage:{total_tokens:10}}));
+  }
   if (req.url === '/task/chat/completions') {
     for await (const _ of req) { /* drain the fixture request */ }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -227,7 +243,7 @@ async function checkSendOrder(page, prompt) {
 }
 
 async function dragSeparator(page, separator, dx, dy) {
-  await separator.hover({ trial: true });
+  await separator.hover();
   const box = await separator.boundingBox();
   assert.ok(box, 'Resize handle is outside the viewport');
   const x = box.x + box.width / 2;
@@ -241,6 +257,7 @@ async function dragSeparator(page, separator, dx, dy) {
   } finally {
     await page.mouse.up();
   }
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => done())));
 }
 
 const paneValue = async (separator) => Number(await separator.getAttribute('aria-valuenow'));
@@ -249,7 +266,9 @@ const terminalSeparator = (page) => page.getByRole('separator', {name: '调整�
 const editor = (page) => page.getByRole('textbox', {name: 'Message composer'});
 const primaryTab = (page, name) => page.getByRole('navigation', {name: 'Primary workspace navigation'}).getByRole('tab', {name, exact: true});
 
-async function checkSession(page, topic, hasProposal) {
+// 0.3.6 stored MaxTokens=0 and displayed only usage. Upgrades must preserve that setting.
+let tokenLimit = '10000';
+async function checkSession(page, topic, hasProposal, legacyDisplay = false) {
   const main = area(page);
   const other = topic === alpha ? beta : alpha;
   await main.locator('p').filter({ hasText: topic }).first().waitFor();
@@ -259,12 +278,13 @@ async function checkSession(page, topic, hasProposal) {
   const transcript = await main.innerText();
   assert.ok(!transcript.includes(other), 'Messages from the other session leaked');
   assert.equal(transcript.includes('最小可验证行为'), hasProposal);
-  if (hasProposal) {
-    assert.match(transcript, /1\s*\/\s*12\s*·\s*[1-9][0-9]*\s*\/\s*10000 tokens/);
-    assert.match(transcript, /Demo/);
-  } else {
-    assert.match(transcript, /0\s*\/\s*12\s*·\s*0\s*\/\s*10000 tokens/);
-  }
+  const usage = transcript.match(/(\d+)\s*\/\s*12\s*·\s*(\d+)(?:\s*\/\s*(\d+|∞))? tokens/);
+  assert.ok(usage, 'Missing request and token counters');
+  assert.equal(Number(usage[1]), hasProposal ? 1 : 0);
+  assert.equal(Number(usage[2]) > 0, hasProposal);
+  if (legacyDisplay && !hasProposal && !usage[3]) tokenLimit = '∞';
+  assert.equal(usage[3], legacyDisplay && tokenLimit === '∞' ? undefined : tokenLimit);
+  if (hasProposal) assert.match(transcript, /Demo/);
 }
 
 try {
@@ -284,10 +304,10 @@ try {
     await area(page).getByText('Demo', { exact: true }).waitFor();
     await capture(page, '01-offline-proposal');
     await startSession(page, beta);
-    await checkSession(page, beta, false);
+    await checkSession(page, beta, false, Boolean(previous));
     await capture(page, '02-new-session');
     await entry(page, alpha).click();
-    await checkSession(page, alpha, true);
+    await checkSession(page, alpha, true, Boolean(previous));
     await capture(page, '03-switch-back');
     report.checks.push('Two sessions have independent messages, stage, usage and active selection');
   }, previous || payload);
@@ -426,7 +446,8 @@ try {
     await stableSidebarWidth('右', rightStart);
     const reviewWidth = (await area(page).boundingBox()).width;
     await dragSeparator(page, right, -42, 0);
-    assert.ok(await paneValue(right) >= rightStart + 40, 'Right pane did not follow the drag');
+    const draggedRight = await paneValue(right);
+    assert.ok(draggedRight >= rightStart + 40, `Right pane did not follow the drag (${rightStart} to ${draggedRight})`);
     await stableSidebarWidth('右', await paneValue(right));
     assert.ok((await area(page).boundingBox()).width < reviewWidth - 39);
     await right.press('ArrowRight');
@@ -599,9 +620,10 @@ try {
     await primaryTab(page, '议事工作台').click();
     report.checks.push('Native WebView2 loads a frame-denied page, forwards its title and supports viewport changes, back and tab switching');
     // Keep the 503 fixture deterministic for both new and migrated workspaces.
-    await button(page, '预算').click();
+    await page.getByRole('button', { name: /^预算 · (摘要接力|完整上下文|极简接力)$/ }).click();
     const budget = page.getByRole('dialog');
     if (previous) {
+      assert.equal(await budget.locator('input[name=MaxTokens]').inputValue(), tokenLimit === '∞' ? '0' : tokenLimit);
       await budget.locator('input[name=AutoRetry]').uncheck();
       await budget.locator('input[name=MaxRetries]').fill('1');
     } else {
@@ -618,7 +640,7 @@ try {
       await button(page, '保存网关').click();
       await notices.getByText('仅允许 HTTPS 或本机 HTTP', {exact:true}).nth(i - 1).waitFor();
     }
-    await notices.hover();
+    await notices.locator('.tst-toast[data-front]').hover();
     await page.waitForFunction(() => {
       const cards = Array.from(document.querySelectorAll('.tst-toast'), card => card.getBoundingClientRect());
       return cards.length === 3 && cards.slice(1).every((card, i) => card.bottom < cards[i].top);
@@ -645,7 +667,7 @@ try {
     await area(page).getByText('Live API', { exact: true }).waitFor();
     const main = await area(page).innerText();
     assert.ok(main.includes(partial + final), 'Final SSE output missing');
-    assert.match(main, /37\s*\/\s*10000 tokens/);
+    assert.match(main, new RegExp(`37\\s*/\\s*${tokenLimit} tokens`));
     assert.deepEqual(report.requests, [{ model: 'deepseek-chat', stream: true, includesAlpha: false, includesBeta: true }]);
     await capture(page, '06-stream-complete');
     report.checks.push('Loopback response, Live API label, token count and session-scoped HTTP context');
@@ -754,7 +776,8 @@ try {
     await button(page, '请求 AI 写入').waitFor();
     await engine({ Op:'gateway', Base:'http://127.0.0.1:' + servicePort + '/task' });
     await button(page, '请求 AI 写入').click();
-    await button(page, '审查差异').waitFor();
+    await page.locator('#council-sandbox-terminal').getByText(/node check[.]mjs/).first().waitFor();
+    assert.equal(await button(page, '审查差异').count(), 0);
     const written = (await engine({Op:'state'})).Tasks[0];
     assert.equal(written.Status, 'written');
     assert.ok(existsSync(resolve(written.Dir, 'routing.md')) && !existsSync(resolve(root, 'routing.md')));
@@ -785,6 +808,109 @@ try {
       report.checks.push('Docker failure surfaced in the real task log and the written task stayed retryable');
     }
     await capture(page, '10-sandbox');
+    await primaryTab(page, '执行甘特图').click();
+    await page.getByText(written.Branch, {exact:true}).first().waitFor();
+    await button(page, '角色沙盒').click();
+    await page.locator('#council-sandbox-terminal').getByText(/node check[.]mjs/).first().waitFor();
+    report.checks.push('Gantt task detail opens the matching sandbox with its recorded command');
+    await primaryTab(page, 'PR 评审').click();
+    await area(page).getByText('任务来源与操作记录', {exact:true}).waitFor();
+    await button(page,'PR #1 进度').click();
+    await page.getByText(result.Status === 'tested' ? '等待审查差异' : '等待隔离测试通过', {exact:true}).first().waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(), /14 of 21 passed|Live in|0:42/);
+    await button(page,'关闭 PR 进度卡片').click();
+    report.checks.push('Local review card reports task provenance and actual stage, without synthetic CI checks');
+    await primaryTab(page, '议事工作台').click();
+    await startSession(page, '审计跨会话检查');
+    await button(page, '审计').click();
+    await dialog.getByText(/1 任务 · [1-9]\d* 文件/).waitFor();
+    await button(dialog, '关闭').click();
+    report.checks.push('Workspace audit includes task files from a different session');
+    await page.keyboard.press('Control+k');
+    await page.getByLabel('命令搜索').fill('角色与模型管理');
+    await dialog.getByText('角色与模型管理', {exact:true}).click();
+    await button(dialog, '＋ 添加角色').click();
+    await dialog.getByLabel('显示名称').fill('验收员');
+    await dialog.getByLabel('模型 ID').fill('review-fixture');
+    await dialog.getByLabel('职责').fill('核对任务记录');
+    await dialog.getByLabel('Skill', {exact:true}).fill('只核对任务');
+    await dialog.getByLabel('读取授权上下文').check();
+    await button(dialog, '保存角色').click();
+    await dialog.waitFor({state:'hidden'});
+    await page.reload({waitUntil:'domcontentloaded'});
+    await button(page, '管理').click();
+    await button(dialog, '查看 验收员 详情').click();
+    await button(page, '编辑角色与权限').click();
+    assert.equal(await dialog.getByLabel('模型 ID').inputValue(), 'review-fixture');
+    assert.equal(await dialog.getByLabel('Skill', {exact:true}).inputValue(), '只核对任务');
+    for (const label of ['写入独立工作树', '请求运行测试', '创建本地提交', '向远端分享']) {
+      assert.equal(await dialog.getByLabel(label).isChecked(), false);
+    }
+    await button(dialog, '取消').click();
+    report.checks.push('Command palette opens role manager and a new role preserves its model, skill and independent permissions on reload');
+  });
+  await runWindow('profile-proxy', async page => {
+    await button(page,'打开设置').click();
+    await page.getByRole('button',{name:/沙盒与权限/}).first().click();
+    await page.getByText(/固定规则 · 始终需要用户确认/).waitFor();
+    await page.getByText(/尚未接入，当前不生效/).first().waitFor();
+    await page.getByRole('button',{name:/个人资料与备份/}).first().click();
+    await button(page,'设置个人资料').click();
+    const profile = page.getByRole('dialog',{name:'本地个人资料'});
+    await profile.getByLabel('显示名称').fill('本地测试员');
+    assert.equal(await profile.locator('input[type=password]').count(),0);
+    await button(profile,'保存个人资料').click();
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:/本地测试员/}).first().click();
+    await page.getByRole('menuitem',{name:'编辑个人资料'}).click();
+    assert.equal(await profile.getByLabel('显示名称').inputValue(),'本地测试员');
+    await profile.getByLabel('显示名称').fill('本机用户');
+    await button(profile,'保存个人资料').click();
+    await page.getByRole('button',{name:/本机用户/}).first().click();
+    await page.getByRole('menuitem',{name:'清除本地资料'}).click();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('ai-council-account-v1')),null);
+    report.checks.push('Fixed settings and local profile creation, reload, edit and clear without a password');
+    const dialog = page.getByRole('dialog');
+    const openGateway = async () => { await button(page,'管理').click(); await button(page,'模型网关').click(); };
+    await openGateway();
+    await dialog.getByLabel('OpenAI 兼容网关地址').fill(`http://127.0.0.1:${servicePort}/forward`);
+    await dialog.getByLabel('API 密钥').fill('upstream-fixture');
+    await button(dialog,'保存网关').click();
+    await openGateway();
+    await button(dialog,'刷新已保存网关的模型').click();
+    await dialog.getByText(/forwarded-model/).waitFor();
+    await button(dialog,'启动本机反代').click();
+    const url=await dialog.getByLabel('本机 API 地址').inputValue();
+    const token=await dialog.getByLabel('本次访问令牌').inputValue();
+    assert.ok(url.startsWith('http://127.0.0.1:') && token.length >= 32);
+    assert.equal(await page.evaluate(token=>JSON.stringify(localStorage).includes(token),token),false);
+    const res = await fetch(url+'/models',{headers:{Authorization:'Bearer '+token}});
+    assert.equal((await res.json()).data[0].id,'forwarded-model');
+    await button(dialog,'停止本机反代').click();
+    await button(dialog,'启动本机反代').waitFor();
+    await assert.rejects(fetch(url+'/models'));
+    report.checks.push('Custom upstream model discovery and loopback reverse proxy start, request and stop');
+    await dialog.getByLabel('OpenAI 兼容网关地址').fill(`http://127.0.0.1:${servicePort}/browser-tool`);
+    await button(dialog,'保存网关').click();
+    await dialog.waitFor({state:'hidden'});
+    const navigate = async expected => {
+      const result = await page.evaluate(()=>window.__TAURI_INTERNALS__.invoke('engine_request',{request:{Op:'mention',Role:0,Text:'open fixture'}}));
+      assert.equal(result.Error,'');
+      const space = result.State.Spaces[result.State.Current];
+      const last = space.Sessions.find(s=>s.ID===space.ActiveSessionID).Messages.at(-1);
+      assert.equal(last.Text,expected);
+    };
+    await navigate('control-ok');
+    await primaryTab(page, '内置浏览器').click();
+    await button(page,'接管控制').click();
+    await button(page,'恢复 AI 控制').waitFor();
+    await navigate('control-paused');
+    await page.reload({waitUntil:'domcontentloaded'});
+    await primaryTab(page, '内置浏览器').click();
+    await button(page,'恢复 AI 控制').click();
+    await button(page,'恢复 AI 控制').waitFor({state:'hidden'});
+    await navigate('control-ok');
+    report.checks.push('Native browser navigated, rejected a new AI operation after takeover, and resumed after reload and explicit consent');
   });
   assert.deepEqual(report.pageErrors, []);
   assert.deepEqual(report.consoleErrors, []);

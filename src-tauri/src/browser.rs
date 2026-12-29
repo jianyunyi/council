@@ -4,7 +4,7 @@ use std::{
     hash::{BuildHasher, Hasher},
     io::{Read, Write},
     net::TcpListener,
-    sync::{mpsc, Arc, Condvar, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{
@@ -14,6 +14,7 @@ use tauri::{
 };
 
 pub struct BrowserBridgeState {
+    user_control: AtomicBool,
     pub active_label: Mutex<Option<String>>,
     pub page_ready: Arc<(Mutex<u64>, Condvar)>,
 }
@@ -21,6 +22,7 @@ pub struct BrowserBridgeState {
 impl BrowserBridgeState {
     pub fn new() -> Self {
         Self {
+            user_control: AtomicBool::new(false),
             active_label: Mutex::new(None),
             page_ready: Arc::new((Mutex::new(0), Condvar::new())),
         }
@@ -402,7 +404,18 @@ fn current_page_seq(app: &AppHandle) -> u64 {
     state.page_ready.0.lock().map(|g| *g).unwrap_or(0)
 }
 
+#[tauri::command]
+pub fn browser_user_control(state: tauri::State<'_, BrowserBridgeState>, paused: Option<bool>) -> bool {
+    if let Some(value) = paused {
+        state.user_control.store(value, Ordering::SeqCst);
+    }
+    state.user_control.load(Ordering::SeqCst)
+}
+
 fn handle_ai_browser_request(app: &AppHandle, body: &Value) -> Result<Value, String> {
+    if browser_user_control(app.state::<BrowserBridgeState>(), None) {
+        return Err("用户已接管浏览器，恢复 AI 控制后才能继续操作".into());
+    }
     let action = body
         .get("action")
         .and_then(|v| v.as_str())

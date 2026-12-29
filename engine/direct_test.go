@@ -13,7 +13,7 @@ func directTestApp(t *testing.T) *App {
 	t.Helper()
 	app := open(t.TempDir())
 	t.Cleanup(func() { app.db.Close() })
-	app.Spaces = []*Workspace{{Roles: append([]Role(nil), defaultRoles...), MaxCalls: 8, MaxTokens: 5000, MaxRounds: 3}}
+	app.Spaces = []*Workspace{{Roles: append([]Role(nil), defaultRoles...), MaxCalls: 8, MaxRetries: 1, MaxTokens: 5000, MaxRounds: 3}}
 	return app
 }
 

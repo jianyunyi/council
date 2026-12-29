@@ -31,7 +31,7 @@ interface WorktreeViewProps {
   events: AuditEvent[];
   agents: AgentMember[];
   waitWasteThresholdSec?: number;
-  onOpenSandbox: (agentId: string) => void;
+  onOpenSandbox: (agentId: string, taskId: string) => void;
   onInspectAgent: (agentId: string) => void;
   onSelectTask: (task: Task) => void;
 }
@@ -62,9 +62,10 @@ function timeline(tasks: Task[], events: AuditEvent[]) {
       case '隔离工作树':
         task = tasks.find((t) => detail === t.Name + ' / ' + t.Branch);
         break;
+      case '工作树需要重新测试':
       case '任务生成失败':
       case '丢弃独立工作树':
-        task = tasks.find((t) => detail === t.ID);
+        task = tasks.find((t) => detail === t.ID || detail.startsWith(t.ID + ': '));
         break;
       case '用户授权本地提交':
       case '用户授权合入共享工作区':
@@ -72,8 +73,10 @@ function timeline(tasks: Task[], events: AuditEvent[]) {
         break;
       default:
         if (roleActions.has(event.Action)) {
-          const group = groups.get(detail.split(' / ')[0]);
-          if (group?.length === 1) task = group[0];
+          const owner = detail.split(' / ')[0];
+          task = tasks.find((t) => t.ID === owner);
+          const group = groups.get(owner);
+          if (!task && group?.length === 1) task = group[0];
         }
     }
     if (!task) continue;
@@ -405,7 +408,7 @@ export const WorktreeView: React.FC<WorktreeViewProps> = ({
                 {agent && (
                   <button
                     className="inline-flex items-center text-teal-700 dark:text-[#00C29F] hover:underline"
-                    onClick={() => onOpenSandbox(agent.id)}
+                    onClick={() => onOpenSandbox(agent.id, current.ID)}
                   >
                     {t('角色沙盒', 'Agent sandbox')}
                     <ArrowUpRight className="size-3.5" />

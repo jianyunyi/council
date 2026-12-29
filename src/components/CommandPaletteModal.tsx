@@ -28,7 +28,7 @@ import {
   UserWorkspace,
   WorkspaceView,
 } from '../types/council';
-import { MagpieIcon, ModelBadgeIcon } from './ModelIcons';
+import { ModelRouteIcon, ModelBadgeIcon } from './ModelIcons';
 import { useI18n } from '../utils/i18n';
 
 export interface CommandPaletteActionItem {
@@ -62,7 +62,7 @@ interface CommandPaletteModalProps {
   onOpenCreateWorkspace: (agentId: string) => void;
   onInsertSkill: (command: string) => void;
   onOpenSummonModal: () => void;
-  onOpenMagpieModal: () => void;
+  onOpenRoleManagerModal: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onToggleLeftSidebar: () => void;
@@ -99,7 +99,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenCreateWorkspace,
   onInsertSkill,
   onOpenSummonModal,
-  onOpenMagpieModal,
+  onOpenRoleManagerModal,
   onOpenSettings,
   onToggleTheme,
   onToggleLeftSidebar,
@@ -308,13 +308,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         onSelect: onToggleTheme,
       },
       {
-        id: 'act-magpie',
+        id: 'act-roles',
         group: 'Actions',
-        title: 'Magpie Model Bridge',
+        title: '角色与模型管理',
         subtitle: '开关工作区模型接入与读写权限',
-        keywords: 'magpie models bridge permissions 模型',
-        icon: <MagpieIcon className="w-4 h-4 text-teal-600 dark:text-[#00C29F]" />,
-        onSelect: onOpenMagpieModal,
+        keywords: 'roles models bridge permissions 模型',
+        icon: <ModelRouteIcon className="w-4 h-4 text-teal-600 dark:text-[#00C29F]" />,
+        onSelect: onOpenRoleManagerModal,
       },
       {
         id: 'act-settings',
@@ -355,7 +355,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onOpenCreateWorkspace,
     onInsertSkill,
     onOpenSummonModal,
-    onOpenMagpieModal,
+    onOpenRoleManagerModal,
     onOpenSettings,
     onToggleTheme,
     onToggleLeftSidebar,

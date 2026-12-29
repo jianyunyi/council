@@ -1,10 +1,10 @@
 import React, { useEffect } from 'react';
 import { X, ShieldCheck, Check, Plus } from 'lucide-react';
 import { AgentMember, WorkspacePermission } from '../types/council';
-import { MagpieIcon, ModelBadgeIcon } from './ModelIcons';
+import { ModelRouteIcon, ModelBadgeIcon } from './ModelIcons';
 import { useI18n } from '../utils/i18n';
 
-interface MagpieModalProps {
+interface RoleManagerModalProps {
   isOpen: boolean;
   agents: AgentMember[];
   controls?: React.ReactNode;
@@ -14,7 +14,7 @@ interface MagpieModalProps {
   onInspectAgent: (agentId: string) => void;
 }
 
-export const MagpieModal: React.FC<MagpieModalProps> = ({
+export const RoleManagerModal: React.FC<RoleManagerModalProps> = ({
   isOpen,
   agents,
   controls,
@@ -41,7 +41,7 @@ export const MagpieModal: React.FC<MagpieModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="magpie-bridge-title"
+      aria-labelledby="role-manager-title"
       onClick={onClose}
       className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
@@ -52,17 +52,17 @@ export const MagpieModal: React.FC<MagpieModalProps> = ({
         <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[var(--surface-panel)] border border-[var(--border-hairline)] flex items-center justify-center text-teal-600 dark:text-[#00C29F]">
-              <MagpieIcon className="w-4 h-4" />
+              <ModelRouteIcon className="w-4 h-4" />
             </div>
             <div>
               <h2
-                id="magpie-bridge-title"
+                id="role-manager-title"
                 className="text-base font-semibold text-[var(--text-primary)]"
               >
-                Magpie Model Bridge &amp; Workspace Permissions
+                {t('角色与工作区权限', 'Roles & workspace permissions')}
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Connect models on demand via Magpie API · {activeCount} active in Shared Workspace
+                {t(`已启用 ${activeCount} 个角色`, `${activeCount} active roles`)}
               </p>
             </div>
           </div>
@@ -70,7 +70,7 @@ export const MagpieModal: React.FC<MagpieModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Magpie bridge dialog"
+            aria-label="关闭角色管理"
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-panel)] cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -115,7 +115,7 @@ export const MagpieModal: React.FC<MagpieModalProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
-                      {agent.magpieRoute} · {agent.role}
+                      {agent.modelRoute} · {agent.role}
                     </div>
                   </div>
                 </div>

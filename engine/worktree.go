@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -116,7 +115,7 @@ func (a *App) work(q Request) (resultErr error) {
 		session.Calls++
 		defer func() {
 			if resultErr != nil {
-				a.save("任务生成失败", t.ID+": "+resultErr.Error())
+				a.save("任务生成失败", t.ID)
 			}
 		}()
 		route := a.route(r)
@@ -169,7 +168,7 @@ func (a *App) work(q Request) (resultErr error) {
 		t.Test = plan.Test
 		t.Status = "written"
 		t.Output = "等待用户在隔离容器中批准并运行"
-		a.save("角色写入工作树", r.Name+" / "+hash(strings.Join(t.Files, "|")))
+		a.save("角色写入工作树", t.ID+" / "+hash(strings.Join(t.Files, "|")))
 		return nil
 	case "test":
 		i := taskIndex(w, q.ID)
@@ -200,77 +199,24 @@ func (a *App) work(q Request) (resultErr error) {
 		args := []string{"run", "--rm", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "1g", "--cpus", "2", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "-v", t.Dir + ":/workspace:rw", "-w", "/workspace"}
 		args = append(args, image)
 		args = append(args, parts...)
-		output, runErr := run("docker", args...)
-		if len(output) > 12000 {
-			output = output[:12000]
-		}
-		t.Output = output
-		if runErr != nil {
-			a.save("隔离容器测试失败", t.Name+" / "+hash(output))
-			return fmt.Errorf("隔离容器测试失败：%s", strings.TrimSpace(output))
-		}
-		t.Status = "tested"
-		a.save("隔离容器测试通过", t.Name+" / "+hash(output))
-		return nil
+		return a.runTaskTest(t, func() (string, error) { return run("docker", args...) })
 	case "inspect":
 		i := taskIndex(w, q.ID)
 		if i < 0 {
 			return errors.New("找不到任务")
 		}
 		t := &w.Tasks[i]
-		out, e := run("git", "-C", t.Dir, "diff", "--no-ext-diff", "--")
-		if e != nil {
-			return errors.New("变更检查失败")
+		if t.Status != "tested" {
+			return errors.New("请先在隔离容器中运行并通过测试")
 		}
-		status, e := run("git", "-C", t.Dir, "status", "--porcelain", "--untracked-files=all")
-		if e != nil {
-			return errors.New("工作树状态检查失败")
+		tree, diff, e := taskSnapshot(t)
+		if e != nil || tree != t.Tree {
+			return a.requireRetest(t)
 		}
-		for _, line := range strings.Split(strings.TrimRight(status, "\r\n"), "\n") {
-			if len(line) < 4 || (line[0] != '?' && line[1] != '?') {
-				continue
-			}
-			name := strings.TrimSpace(line[3:])
-			if name == "" || filepath.IsAbs(name) || strings.HasPrefix(filepath.Clean(name), "..") {
-				continue
-			}
-			content, readErr := os.ReadFile(filepath.Join(t.Dir, name))
-			if readErr != nil {
-				return errors.New("无法读取未跟踪变更")
-			}
-			if bytes.IndexByte(content, 0) >= 0 {
-				return errors.New("二进制未跟踪文件不支持审查")
-			}
-			rows := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
-			if len(content) == 0 {
-				rows = nil
-			}
-			one := fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", name, name, name, len(rows))
-			for _, row := range rows {
-				one += "+" + row + "\n"
-			}
-			if len(content) > 0 && content[len(content)-1] != '\n' {
-				one += "\\ No newline at end of file\n"
-			}
-			out += one
-		}
-		if len(out) > 200000 {
-			return errors.New("差异过大，需要拆分")
-		}
-		t.Diff = out
-		if len(out) == 0 {
-			return errors.New("工作树中没有可审查变更")
-		}
-		for _, f := range t.Files {
-			b, e := os.ReadFile(filepath.Join(t.Dir, f))
-			if e == nil {
-				sum := sha256.Sum256(b)
-				t.Tree += fmt.Sprintf("%s:%x ", f, sum[:8])
-			}
-		}
+		t.Tree, t.Diff = tree, diff
 		t.Status = "review"
 		t.Output = "已读取差异和文件摘要。请逐项审查"
-		a.save("审查工作树差异", t.Name+" / "+hash(out))
+		a.save("审查工作树差异", t.ID+" / "+hash(diff))
 		return nil
 	case "commit":
 		i := taskIndex(w, q.ID)
@@ -288,24 +234,25 @@ func (a *App) work(q Request) (resultErr error) {
 		if e != nil || strings.TrimSpace(head) != t.Base {
 			return errors.New("工作树基线变化")
 		}
-		for _, f := range t.Files {
-			path := filepath.Join(t.Dir, f)
-			info, statErr := os.Stat(path)
-			if statErr != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-				return fmt.Errorf("提交文件无效：%s (%v)", path, statErr)
-			}
-			// Stage the reviewed bytes via the Git index API. This avoids pathspec
-			// interpretation differences across Windows Git installations.
-			if _, e = runDir(t.Dir, "git", "add", "-f", "--", filepath.Join(t.Dir, f)); e != nil {
-				return fmt.Errorf("添加变更失败：%s", e.Error())
-			}
+		tree, diff, e := taskSnapshot(t)
+		if e != nil || tree != t.Tree || diff != t.Diff {
+			return a.requireRetest(t)
 		}
-		staged, e := runDir(t.Dir, "git", "diff", "--cached", "--name-only")
-		if e != nil || strings.TrimSpace(staged) == "" {
-			status, _ := runDir(t.Dir, "git", "status", "--porcelain", "--untracked-files=all")
-			return fmt.Errorf("Git 暂存为空：worktree=%s files=%v status=%q error=%v", t.Dir, t.Files, status, e)
+		if _, e = runDir(t.Dir, "git", "diff", "--cached", "--quiet", "HEAD", "--"); e != nil {
+			return errors.New("工作树有其他暂存变更，请先处理后再提交")
+		}
+		if _, e = runDir(t.Dir, "git", "read-tree", tree); e != nil {
+			return errors.New("无法暂存已审查的变更")
 		}
 		if out, commitErr := runDir(t.Dir, "git", "-c", "user.name=Council", "-c", "user.email=council@localhost", "commit", "-m", "Council: "+t.Title); commitErr != nil {
+			// Restore only our staging, leaving edits from hooks or the user alone.
+			staged, indexErr := runDir(t.Dir, "git", "write-tree")
+			head, headErr := runDir(t.Dir, "git", "rev-parse", "HEAD")
+			if indexErr == nil && headErr == nil && strings.TrimSpace(staged) == tree && strings.TrimSpace(head) == t.Base {
+				if _, err := runDir(t.Dir, "git", "read-tree", t.Base); err != nil {
+					return errors.New("本地提交失败，无法恢复暂存区，请检查 git status")
+				}
+			}
 			return fmt.Errorf("本地提交失败：%s", strings.TrimSpace(out))
 		}
 		v, e := runDir(t.Dir, "git", "rev-parse", "HEAD")
@@ -354,6 +301,84 @@ func (a *App) work(q Request) (resultErr error) {
 		return errors.New("未知任务操作")
 	}
 }
+func (a *App) runTaskTest(t *Task, runContainer func() (string, error)) error {
+	before, _, err := taskSnapshot(t)
+	if err != nil {
+		return err
+	}
+	output, runErr := runContainer()
+	if len(output) > 12000 {
+		output = output[:12000]
+	}
+	t.Output = output
+	if runErr != nil {
+		a.save("隔离容器测试失败", t.ID+" / "+hash(output))
+		return fmt.Errorf("隔离容器测试失败：%s", strings.TrimSpace(output))
+	}
+	after, _, err := taskSnapshot(t)
+	if err != nil || before != after {
+		return a.requireRetest(t)
+	}
+	t.Tree, t.Status = after, "tested"
+	a.save("隔离容器测试通过", t.ID+" / "+hash(output))
+	return nil
+}
+
+func (a *App) requireRetest(t *Task) error {
+	t.Status, t.Tree, t.Diff = "written", "", ""
+	t.Output = "工作树内容已变化，请重新运行测试并审查差异"
+	a.save("工作树需要重新测试", t.ID)
+	return errors.New(t.Output)
+}
+
+// A private index lets Git handle path quoting, ignore rules and line endings
+// without staging anything in the task worktree before the user approves it.
+func taskSnapshot(t *Task) (string, string, error) {
+	if len(t.Files) == 0 {
+		return "", "", errors.New("任务没有记录变更文件")
+	}
+	tmp, err := os.MkdirTemp("", "council-review-")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(tmp)
+	git := func(args ...string) (string, error) {
+		c := exec.Command("git", append([]string{"-C", t.Dir, "-c", "core.quotePath=false", "--literal-pathspecs"}, args...)...)
+		c.Env = append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+		var out bytes.Buffer
+		c.Stdout = &out
+		configureBackgroundProcess(c)
+		err := c.Run()
+		return out.String(), err
+	}
+	if _, err = git("read-tree", t.Base); err != nil {
+		return "", "", errors.New("工作树基线读取失败")
+	}
+	paths, err := git(append([]string{"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, t.Files...)...)
+	if err != nil || paths == "" {
+		return "", "", errors.New("没有可审查的任务文件")
+	}
+	names := strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00")
+	if _, err = git(append([]string{"add", "--"}, names...)...); err != nil {
+		return "", "", errors.New("变更读取失败")
+	}
+	diff, err := git("diff", "--cached", "--no-ext-diff", "--no-color", t.Base, "--")
+	if err != nil || diff == "" {
+		return "", "", errors.New("工作树中没有可审查变更")
+	}
+	if len(diff) > 200000 {
+		return "", "", errors.New("差异过大，需要拆分")
+	}
+	if strings.Contains(diff, "\nBinary files ") {
+		return "", "", errors.New("二进制变更不支持审查")
+	}
+	tree, err := git("write-tree")
+	if err != nil {
+		return "", "", errors.New("无法生成工作树摘要")
+	}
+	return strings.TrimSpace(tree), diff, nil
+}
+
 func taskIndex(w *Workspace, id string) int {
 	if w == nil || w.ActiveSession() == nil {
 		return -1

@@ -9,7 +9,7 @@ import { DeliberationView } from "./components/DeliberationView";
 import { ReviewView } from "./components/ReviewView";
 import { SandboxView } from "./components/SandboxView";
 import { DesignSpecView } from "./components/DesignSpecView";
-import { MagpieModal } from "./components/MagpieModal";
+import { RoleManagerModal } from "./components/RoleManagerModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import { AgentDetailModal } from "./components/AgentDetailModal";
 import { CouncilBrandIcon, ModelBadgeIcon } from "./components/ModelIcons";
@@ -56,7 +56,7 @@ export default function Desktop() {
     [drawer, showDrawer] = useState(false),
     [agentId, selectAgent] = useState("0"),
     [reply, quote] = useState(null),
-    [model, pick] = useState("Magpie Quorum (4 Models)"),
+    [model, pick] = useState("all-seats"),
     [speaking, speak] = useState("Council");
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -340,7 +340,7 @@ export default function Desktop() {
       role: r.Duty,
       model: r.Model,
       provider: snapshot.Base ? "Gateway" : "离线演练",
-      magpieRoute: snapshot.Base || "离线演练",
+      modelRoute: snapshot.Base || "离线演练",
       enabledInWorkspace: r.Read,
       permission: r.Write ? "write-approved" : "read",
       avatarBgClass: colors[i % 4],
@@ -449,7 +449,7 @@ export default function Desktop() {
     selectAgent(id);
     setModal("detail");
   };
-  const manage = () => setModal("magpie");
+  const manage = () => setModal("roles");
   const direct = (id) => {
     pick(id);
     if (agents[id]) mention(agents[id].handle);
@@ -521,7 +521,7 @@ export default function Desktop() {
     const response = await call("switch", { Path }, "切换工作区");
     if (!response || response.Error) return;
     setText("");
-    pick("Magpie Quorum (4 Models)");
+    pick("all-seats");
     quote(null);
     selectAgent("0");
     setSelectedTask("");
@@ -616,7 +616,7 @@ export default function Desktop() {
               onChangePermission={setPermission}
               activeView={view}
               onSelectView={nav}
-              onOpenMagpieModal={manage}
+              onOpenRoleManagerModal={manage}
               theme={theme}
               onToggleTheme={flip}
             />
@@ -745,7 +745,7 @@ export default function Desktop() {
                     }}
                   />
                 ) : (
-                  blank("请在 Magpie 中启用角色")
+                  blank("请在角色管理中启用角色")
                 ))}
               {view === "review" &&
                 (activePr ? (
@@ -855,8 +855,8 @@ export default function Desktop() {
           }}
         />
       )}
-      <MagpieModal
-        isOpen={modal === "magpie"}
+      <RoleManagerModal
+        isOpen={modal === "roles"}
         agents={agents}
         onClose={() => setModal("")}
         onInspectAgent={inspect}

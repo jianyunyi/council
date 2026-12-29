@@ -48,7 +48,7 @@ export interface AgentMember {
   role: string;
   model: string;
   provider: string;
-  magpieRoute: string;
+  modelRoute: string;
   enabledInWorkspace: boolean;
   permission: WorkspacePermission;
   accentHex: string;
@@ -127,6 +127,7 @@ export interface ToolCallTrace {
 }
 
 export interface DeliberationMessage {
+  originalText?: string;
   id: string;
   channelId: string;
   senderType: 'human' | 'agent';
@@ -224,6 +225,8 @@ export interface PullRequestItem {
   diffs: SandboxDiffFile[];
   reviewTrail?: PullRequestReviewEntry[];
   source?: 'local' | 'github';
+  taskStatus?: string;
+  audit?: string;
   repo?: string;
   htmlUrl?: string;
   headSha?: string;

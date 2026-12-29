@@ -53,16 +53,16 @@ interface LeftSidebarProps {
   onChangePermission: (agentId: string, permission: WorkspacePermission) => void;
   activeView: WorkspaceView;
   onSelectView: (view: WorkspaceView) => void;
-  onOpenMagpieModal: () => void;
+  onOpenRoleManagerModal: () => void;
   onOpenCommandPalette?: () => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   account: UserAccount | null;
   connectedProviderCount: number;
   totalProviderCount: number;
-  onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenProfile: () => void;
   onOpenSettings: (category?: SettingsCategory) => void;
-  onSignOut: () => void;
+  onClearProfile: () => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   collapsible?: boolean;
@@ -133,16 +133,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onChangePermission: _onChangePermission,
   activeView,
   onSelectView,
-  onOpenMagpieModal,
+  onOpenRoleManagerModal,
   onOpenCommandPalette,
   theme,
   onToggleTheme,
   account,
   connectedProviderCount,
   totalProviderCount,
-  onOpenAuth,
+  onOpenProfile,
   onOpenSettings,
-  onSignOut,
+  onClearProfile,
   collapsed = false,
   onToggleCollapse,
   collapsible = true,
@@ -432,7 +432,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
               <button
                 type="button"
-                onClick={onOpenMagpieModal}
+                onClick={onOpenRoleManagerModal}
                 title={t('配置模型成员', 'Configure model members')}
                 aria-label={t('配置模型成员', 'Configure model members')}
                 className="w-[40px] h-[36px] rounded-[13px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--fill-2)] cursor-pointer transition-colors"
@@ -598,7 +598,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     if (heroAgent) {
                       onInspectAgent(heroAgent.id);
                     } else {
-                      onOpenMagpieModal();
+                      onOpenRoleManagerModal();
                     }
                   }}
                   title={
@@ -659,7 +659,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
                 <button
                   type="button"
-                  onClick={onOpenMagpieModal}
+                  onClick={onOpenRoleManagerModal}
                   className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
                 >
                   {t('管理', 'Manage')}
@@ -845,7 +845,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
       </div>
 
-      {/* Footer: Bottom-left Account, Login/Register & Settings dock */}
+      {/* Local profile and settings */}
       <AccountDock
         variant="sidebar-footer"
         collapsed={isCollapsed}
@@ -854,9 +854,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         onToggleTheme={onToggleTheme}
         connectedProviderCount={connectedProviderCount}
         totalProviderCount={totalProviderCount}
-        onOpenAuth={onOpenAuth}
+        onOpenProfile={onOpenProfile}
         onOpenSettings={onOpenSettings}
-        onSignOut={onSignOut}
+        onClearProfile={onClearProfile}
       />
     </motion.aside>
   );

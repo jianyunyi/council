@@ -161,6 +161,16 @@ test("tool call progress events stream running and done states and map into repl
   assert.ok(preview.steps.some(step => step.label.includes("workspace_read")));
 });
 
+test("inline code preview preserves the complete original message for copying", () => {
+  const Text = "前言\r\n```js\r\nconst n = 1;\r\n```\r\n后文\n```go\nx := 2\n```\n";
+  const message = { Text, Model: "fixture" };
+  const preview = toReplyPreview(message, true);
+  assert.equal(preview.originalText, Text);
+  assert.equal(preview.codeChange.snippet, "const n = 1;");
+  assert.ok(preview.content.includes("```go\nx := 2\n```"));
+  assert.equal(toReplyPreview(message, false).content, Text);
+});
+
 test("multi-round bulky tool outputs collapse in later rounds while stripping internal metadata", async t => {
   const largeContent = "line\n".repeat(300);
   const { requests, base } = await withGateway(t, (body, res, round) => {

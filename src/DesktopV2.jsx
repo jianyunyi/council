@@ -12,15 +12,16 @@ import { useProviders } from "./useProviders";
 import { PaneSeparator, usePaneSizes } from "./components/PaneSeparator";
 import { toReplyPreview } from "./replyPreview.mjs";
 import { ToastStack, useToastStack } from "./components/ToastStack";
-import { MagpieModal } from "./components/MagpieModal";
+import { RoleManagerModal } from "./components/RoleManagerModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import { AgentDetailModal } from "./components/AgentDetailModal";
 import { CreateUserWorkspaceModal } from "./components/CreateUserWorkspaceModal";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
-import { AuthModal } from "./components/AuthModal";
+import { ProfileModal } from "./components/ProfileModal";
 import { AuditSummaryPanel } from "./components/AuditSummaryPanel";
 import { CouncilBrandIcon } from "./components/ModelIcons";
 import { parseDiff } from "./diff.mjs";
+import { copyTextToClipboard } from "./components/CopyStreamButton";
 import { useGitHubReview } from "./useGitHubReview";
 import {
   ACCOUNT_STORAGE_KEY,
@@ -36,7 +37,7 @@ const loadingView = <div className="welcome" role="status">正在加载工作区
 const phases = ["proposal", "review", "evaluation", "consensus"];
 const actions = {
   isolated: ["execute", "请求 AI 写入"],
-  written: ["inspect", "审查差异"],
+  written: [null, "前往沙盒测试"],
   tested: ["inspect", "审查差异"],
   review: ["commit", "授权本地提交"],
   committed: ["merge", "授权合入"],
@@ -109,7 +110,7 @@ export default function Desktop() {
     [drawer, showDrawer] = useState(false),
     [agentId, selectAgent] = useState("0"),
     [reply, quote] = useState(null),
-    [model, pick] = useState("Magpie Quorum (4 Models)"),
+    [model, pick] = useState("all-seats"),
     [speaking, speak] = useState("Council");
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -117,15 +118,30 @@ export default function Desktop() {
   }, [theme]);
   const flip = () => toggle(theme === "dark" ? "light" : "dark");
   const [snapshot, setSnapshot] = useState(null);
+  const [proxyAddress, setProxyAddress] = useState("");
+  const [proxyToken, setProxyToken] = useState("");
+  const [tokenCopied, setTokenCopied] = useState(false);
   const [documents, setDocuments] = useState([]);
   const acceptState = (response) => {
     setSnapshot(response.State);
+    setProxyAddress(response.ProxyAddress || "");
+    if (!response.ProxyAddress) setProxyToken("");
     setDocuments(response.Documents ?? []);
   };
   const [view, setView] = useState("deliberation");
   const [browserOpened, setBrowserOpened] = useState(false);
   const [aiBrowserSteps, setAiBrowserSteps] = useState([]);
   const [aiBrowserActive, setAiBrowserActive] = useState(false);
+  const [browserPaused, setBrowserPaused] = useState(false);
+  async function changeBrowserControl(paused) {
+    try {
+      const value = await invoke("browser_user_control", { paused });
+      setBrowserPaused(value);
+      if (value) setAiBrowserActive(false);
+    } catch (cause) {
+      notifyError(String(cause));
+    }
+  }
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [stream, setStream] = useState("");
@@ -148,8 +164,7 @@ export default function Desktop() {
   const [sidebarCollapsed, setSidebarCollapsed] = useCollapsed("ai-council-sidebar-collapsed-v1");
   const [rightPanelCollapsed, setRightPanelCollapsed] = useCollapsed("ai-council-right-panel-collapsed-v1");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [authOpen, setAuthOpen] = useState(false);
-  const [authMode, setAuthMode] = useState("login");
+  const [profileOpen, setProfileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState("commonly");
   const [account, setAccount] = useState(() => {
@@ -161,7 +176,8 @@ export default function Desktop() {
   });
   const [settings, setSettings] = useState(() => {
     try {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}") };
+      const saved = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}");
+      return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => [key, saved[key] ?? fallback]));
     } catch {
       return DEFAULT_SETTINGS;
     }
@@ -205,7 +221,7 @@ export default function Desktop() {
     setText(pendingMention.current);
     pendingMention.current = "";
     quote(null);
-    pick("Magpie Quorum (4 Models)");
+    pick("all-seats");
     selectAgent(String(directRole ?? 0));
   }, [workspace?.Path, activeSession?.ID, directRole]);
   const roles = workspace?.Roles ?? [];
@@ -232,16 +248,13 @@ export default function Desktop() {
     setSettings(DEFAULT_SETTINGS);
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS));
   };
-  const openAuth = (mode = "login") => {
-    setAuthMode(mode);
-    setAuthOpen(true);
-  };
-  const authenticate = (nextAccount) => {
+  const openProfile = () => setProfileOpen(true);
+  const saveProfile = (nextAccount) => {
     setAccount(nextAccount);
     localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(nextAccount));
-    setAuthOpen(false);
+    setProfileOpen(false);
   };
-  const signOut = () => {
+  const clearProfile = () => {
     setAccount(null);
     localStorage.removeItem(ACCOUNT_STORAGE_KEY);
   };
@@ -253,6 +266,7 @@ export default function Desktop() {
     (async () => {
       try {
         if (!window.__TAURI_INTERNALS__) throw Error("请使用桌面应用");
+        await changeBrowserControl(null);
         stopListening = await listen("engine-delta", (event) => {
           if (alive)
             setStream((current) => current + (event.payload?.text ?? ""));
@@ -388,9 +402,19 @@ export default function Desktop() {
     }
   };
 
+  const toggleProxy = async () => {
+    setTokenCopied(false);
+    const response = await call(proxyAddress ? "proxy-stop" : "proxy-start");
+    if (response && !response.Error) setProxyToken(response.Preview || "");
+  };
+
   const createTask = async (event) => {
     event.preventDefault();
     if (!taskTitle.trim()) return false;
+    if (!roles[taskRole]?.Read) {
+      notifyError("所选角色没有方案读取权限");
+      return false;
+    }
     if (!roles[taskRole]?.Write) {
       notifyError("所选角色尚未获准写入独立工作树");
       return false;
@@ -526,7 +550,10 @@ export default function Desktop() {
     const diffs = parseDiff(t.Diff),
       [action, label] = actions[t.Status] || [null, t.Status];
     return {
-      local: true,
+      source: "local",
+      taskStatus: t.Status,
+      repo: w.Name,
+      headSha: t.Commit?.slice(0, 10),
       id: t.ID,
       number: i + 1,
       title: t.Title,
@@ -553,7 +580,9 @@ export default function Desktop() {
         t.Dir,
         t.Commit,
         t.Tree,
-        ...localEvents.map((e) => `${minutes(e.At)} ${e.Action} · ${e.Detail}`),
+        ...localEvents.filter((e) => e.Detail === t.ID || e.Detail.startsWith(t.ID + " / ") ||
+          e.Detail === `${t.Name} / ${t.Branch}` || (t.Commit && e.Detail === t.Commit))
+          .map((e) => `${minutes(e.At)} ${e.Action} · ${e.Detail}`),
       ]
         .filter(Boolean)
         .join("\n"),
@@ -604,7 +633,7 @@ export default function Desktop() {
       role: r.Duty,
       model: provider && !exact ? provider.defaultModel : r.Model,
       provider: provider?.name || (snapshot.Base ? "Gateway" : "离线演练"),
-      magpieRoute: provider?.apiBaseUrl || snapshot.Base || "离线演练",
+      modelRoute: provider?.apiBaseUrl || snapshot.Base || "离线演练",
       accentHex: ["#4D6BFE", "#00C29F", "#FF8D28", "#BA88FF"][i % 4],
       enabledInWorkspace: r.Read,
       permission: r.Write ? "write-approved" : "read",
@@ -663,7 +692,7 @@ export default function Desktop() {
         modelUsed: m.Model,
         errorReason: m.Error || undefined,
         attempts: m.Attempts || undefined,
-        maxRetries: m.MaxRetries || undefined,
+        maxRetries: m.Retryable && m === messages.at(-1) ? w.MaxRetries : m.Attempts ? (m.MaxRetries ?? 0) : undefined,
         retryable: Boolean(m.Retryable),
       } : undefined,
       reaction: messageReactions[m.At],
@@ -683,6 +712,12 @@ export default function Desktop() {
       replyTo: outgoing.reply,
       pending: true,
     });
+  const lastFailure = messages.at(-1);
+  const canRetrySeat = lastFailure?.Retryable && lastFailure.Issue === activeSession?.ID &&
+    (lastFailure.Attempts || 1) <= w.MaxRetries && roles[lastFailure.RetryRole]?.Read &&
+    roles[lastFailure.RetryRole].Name === lastFailure.Who &&
+    (!w.MaxCalls || activeSession.Calls < w.MaxCalls) && (!w.MaxTokens || activeSession.Tokens < w.MaxTokens) &&
+    (!w.MaxRounds || activeSession.Round <= w.MaxRounds);
   const streaming = busy && ["step", "mention", "relay", "again"].includes(busyLabel);
   const speaker = agents.find((a) => a.name === speaking);
   if (streaming && (stream || liveToolCalls.length > 0))
@@ -833,7 +868,7 @@ export default function Desktop() {
     selectAgent(id);
     setModal("detail");
   };
-  const manage = () => setModal("magpie");
+  const manage = () => setModal("roles");
   const direct = async (id) => {
     if (busy || !agents[id]) return;
     const response = await call("direct", { Role: Number(id) }, "打开私聊");
@@ -876,6 +911,10 @@ export default function Desktop() {
     const op = actions[t.Status]?.[0];
     setSelectedTask(t.ID);
     setSelectedReviewId(t.ID);
+    if (t.Status === "written") {
+      nav("sandbox", agents.find((agent) => agent.name === t.Name)?.id);
+      return;
+    }
     if (!op || (["commit", "merge"].includes(op) && view !== "review")) {
       nav("review");
       return;
@@ -889,6 +928,7 @@ export default function Desktop() {
     setModal("workspace");
   };
   const gatewayForm = () => {
+    setTokenCopied(false);
     setGateway({ Base: snapshot.Base || "", Key: "" });
     setModal("gateway");
   };
@@ -966,8 +1006,8 @@ export default function Desktop() {
                 openUrlRequest={browserRequest}
                 aiBrowserActive={aiBrowserActive}
                 aiBrowserSteps={aiBrowserSteps}
-                onTakeoverAiBrowser={() => setAiBrowserActive(false)}
-                covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
+                browserPaused={browserPaused} onBrowserControl={changeBrowserControl}
+                covered={Boolean(modal || drawer || settingsOpen || commandPaletteOpen || profileOpen || showIntro)}
                 onSendToChat={(url, title) => {
                   setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
                   openWorkspace(false);
@@ -1003,7 +1043,7 @@ export default function Desktop() {
             <Suspense fallback={loadingView}>
             <WorktreeView tasks={tasks} events={localEvents} agents={agents}
               waitWasteThresholdSec={settings.waitWasteThresholdSec}
-              onOpenSandbox={(id) => nav("sandbox",id)} onInspectAgent={inspect}
+              onOpenSandbox={(id, taskId) => {setSelectedTask(taskId); nav("sandbox", id);}} onInspectAgent={inspect}
               onSelectTask={(item) => {
               setSelectedTask(item.ID);
               setSelectedReviewId(item.ID);
@@ -1038,16 +1078,16 @@ export default function Desktop() {
               onChangePermission={setPermission}
               activeView={view}
               onSelectView={nav}
-              onOpenMagpieModal={manage}
+              onOpenRoleManagerModal={manage}
               onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               theme={theme}
               onToggleTheme={flip}
               account={account}
               connectedProviderCount={connected.length + Number(Boolean(snapshot.Base))}
               totalProviderCount={providers.length + Number(Boolean(snapshot.Base))}
-              onOpenAuth={openAuth}
+              onOpenProfile={openProfile}
               onOpenSettings={openSettings}
-              onSignOut={signOut}
+              onClearProfile={clearProfile}
               collapsed={sidebarCollapsed}
               onToggleCollapse={() => setSidebarCollapsed((collapsed) => !collapsed)}
               collapsible
@@ -1060,6 +1100,7 @@ export default function Desktop() {
               {w && (
                 <>
                   <span>
+                    {activeSession && !activeSession.Direct && `${activeSession.Round}/${w.MaxRounds || "∞"} 轮 · `}
                     {connected.length ? connected.map((p) => p.name).join(" · ") : snapshot.Base ? "Gateway" : "离线演练"} · {activeSession?.Calls ?? 0}/
                     {w.MaxCalls === 0 ? "∞" : w.MaxCalls} ·{" "}
                     {!activeSession ? `0/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}` : activeSession.UsageKnown
@@ -1075,11 +1116,8 @@ export default function Desktop() {
                   >
                     预算 · {w.ContextMode === "last_only" ? "极简接力" : w.ContextMode === "full" ? "完整上下文" : "摘要接力"}
                   </button>
-                  {messages.at(-1)?.Retryable &&
-                    messages.at(-1).Issue === activeSession?.ID &&
-                    roles.some((r) => r.Read && r.Name === messages.at(-1).Who) && (
-                      <button
-                        disabled={busy || (w.MaxCalls > 0 && activeSession.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && activeSession.Tokens >= w.MaxTokens)}
+                  {canRetrySeat && (
+                      <button disabled={busy}
                         onClick={() => {
                           speak(messages.at(-1).Who);
                           call("again", { Role: messages.at(-1).RetryRole });
@@ -1183,13 +1221,7 @@ export default function Desktop() {
                     setSendingPrompt({ value, session: activeSession?.ID, workspace: w.Path, at: new Date() });
                     void call("mention", { Role: Number(target.id), Text: value });
                   } : undefined}
-                  onRetrySeat={
-                    messages.at(-1)?.Retryable &&
-                    messages.at(-1).Issue === activeSession?.ID &&
-                    !busy &&
-                    (w.MaxCalls === 0 || activeSession.Calls < w.MaxCalls) &&
-                    (w.MaxTokens === 0 || activeSession.Tokens < w.MaxTokens) &&
-                    roles.some((r) => r.Read && r.Name === messages.at(-1).Who)
+                  onRetrySeat={canRetrySeat && !busy
                       ? () => {
                           speak(messages.at(-1).Who);
                           call("again", { Role: messages.at(-1).RetryRole });
@@ -1210,12 +1242,12 @@ export default function Desktop() {
               {view === "sandbox" &&
                 (actor ? (
                   <SandboxView
-                    key={actor.id}
+                    key={`${w.Path}:${activeSession?.ID}:${actor.id}:${task?.ID}`}
                     terminalHeight={sizes.terminal}
                     resizePane={resizePane}
                     stopResizing={stopResizing}
                     busy={busy}
-                    actionLabel={task ? ["review", "committed", "merged"].includes(task.Status) ? "查看评审" : actions[task.Status]?.[1] : undefined}
+                    actionLabel={task && task.Status !== "written" ? ["review", "committed", "merged"].includes(task.Status) ? "查看评审" : actions[task.Status]?.[1] : undefined}
                     onTaskAction={task ? () => act(task) : undefined}
                     testCommand={task?.Test}
                     runDisabledReason={!task ? "请先创建隔离任务" : !roles[Number(actor.id)]?.Run ? "角色没有运行权限" : !activeSession?.Approved || activeSession.Direct ? "请先完成议事裁决" : task.Status !== "written" ? "任务尚未写入，或已进入后续环节" : !task.Test?.trim() ? "任务没有提供可运行的测试" : undefined}
@@ -1233,7 +1265,7 @@ export default function Desktop() {
                     onOpenSettings={openSettings}
                   />
                 ) : (
-                  blank("请在 Magpie 中启用角色")
+                  blank("请在角色管理中启用角色")
                 ))}
               {view === "review" && (
                   <ReviewView
@@ -1281,8 +1313,8 @@ export default function Desktop() {
                     openUrlRequest={browserRequest}
                     aiBrowserActive={aiBrowserActive}
                     aiBrowserSteps={aiBrowserSteps}
-                    onTakeoverAiBrowser={() => setAiBrowserActive(false)}
-                    covered={view !== "browser" || Boolean(modal || drawer || settingsOpen || commandPaletteOpen || authOpen || showIntro)}
+                    browserPaused={browserPaused} onBrowserControl={changeBrowserControl}
+                    covered={view !== "browser" || Boolean(modal || drawer || settingsOpen || commandPaletteOpen || profileOpen || showIntro)}
                     onSendToChat={(url, title) => {
                       setText((draft) => `${draft}${draft ? " " : ""}[${title}](${url}) `);
                       nav("deliberation");
@@ -1361,8 +1393,8 @@ export default function Desktop() {
             {[
               ["MaxCalls", "请求数（0 表示无限制）", 0, undefined],
               ["MaxTokens", "Token 上限（0 表示无限制，自定义需 ≥ 128）", 0, undefined],
-              ["MaxRounds", "轮次（0 表示无限制）", 0, undefined],
-              ["MaxRetries", "最大重试次数", 0, 5],
+              ["MaxRounds", "轮次（首次议事与每组接力各计 1 轮，0 表示无限制）", 0, undefined],
+              ["MaxRetries", "最大重试次数（自动与手动共用）", 0, 5],
             ].map(([k, label, minVal, maxVal]) => (
               <label key={k}>
                 {label}
@@ -1393,7 +1425,7 @@ export default function Desktop() {
           <AuditSummaryPanel
             workspaceName={w.Name}
             sessions={w.Sessions ?? []}
-            tasks={tasks}
+            tasks={w.Tasks ?? []}
             events={events}
             maxCalls={w.MaxCalls}
             maxTokens={w.MaxTokens}
@@ -1423,8 +1455,8 @@ export default function Desktop() {
           }}
         />
       )}
-      <MagpieModal
-        isOpen={modal === "magpie"}
+      <RoleManagerModal
+        isOpen={modal === "roles"}
         agents={agents}
         onClose={() => setModal("")}
         onInspectAgent={inspect}
@@ -1595,7 +1627,7 @@ export default function Desktop() {
                 }
               />
             </label>
-            <p>只允许 HTTPS 或本机 HTTP。留空地址关闭默认网关。工作区已接入的供应商仍按模型匹配。</p>
+            <p>可填自定义反代地址，支持 HTTPS 和本机 HTTP。清空地址关闭网关。已连接的供应商优先按模型匹配。更换上游或密钥会停止本机反代。</p>
             <div className="dialog-actions">
               <button
                 type="button"
@@ -1608,6 +1640,24 @@ export default function Desktop() {
                 保存网关
               </button>
             </div>
+            <fieldset className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2">
+              <legend>本机反代</legend>
+              <p>仅供本机客户端使用。转发至已保存的默认网关，不附加工作区内容。外部请求使用上游额度，不计入议事预算。</p>
+              {proxyAddress && <>
+                <label>本机 API 地址<input readOnly value={proxyAddress} onFocus={e => e.target.select()} /></label>
+                {proxyToken ? <label>本次访问令牌<input type="password" autoComplete="off" readOnly value={proxyToken} onFocus={e => e.target.select()} /></label> : <p>请先停止再启动，以生成新令牌。</p>}
+                {proxyToken && <button type="button" className="outline-button" onClick={async () => {
+                  const copied = await copyTextToClipboard(proxyToken);
+                  setTokenCopied(copied);
+                  if (!copied) notifyError("无法复制本次访问令牌，请检查剪贴板权限");
+                }}>{tokenCopied ? "已复制令牌" : "复制访问令牌"}</button>}
+                <p>复制令牌作为客户端 API Key。停止反代或退出应用后失效。</p>
+              </>}
+              <button type="button" className="outline-button" onClick={toggleProxy}
+                disabled={busy || (!proxyAddress && (!snapshot.Base || snapshot.Base !== gateway.Base.trim() || !!gateway.Key))}>
+                {proxyAddress ? "停止本机反代" : "启动本机反代"}
+              </button>
+            </fieldset>
             {snapshot.Models?.length > 0 && (
               <div className="model-list">
                 可用模型 {snapshot.Models.slice(0, 12).join(" · ")}
@@ -1629,7 +1679,7 @@ export default function Desktop() {
                   <option
                     key={role.Name}
                     value={index}
-                    disabled={!role.Write || !role.Run}
+                    disabled={!role.Read || !role.Write || !role.Run}
                   >
                     {role.Name} · {role.Model}
                     {!role.Write
@@ -1666,6 +1716,7 @@ export default function Desktop() {
                 className="approve-button"
                   disabled={
                     busy ||
+                    !roles[taskRole]?.Read ||
                     !roles[taskRole]?.Write ||
                     !roles[taskRole]?.Run ||
                     !taskTitle.trim()
@@ -1737,7 +1788,7 @@ export default function Desktop() {
           setCommandPaletteOpen(false);
           w ? setModal("summon") : openWorkspace(false);
         }}
-        onOpenMagpieModal={() => {
+        onOpenRoleManagerModal={() => {
           setCommandPaletteOpen(false);
           manage();
         }}
@@ -1749,12 +1800,7 @@ export default function Desktop() {
         onToggleLeftSidebar={() => setSidebarCollapsed((current) => !current)}
         onToggleRightPanel={() => setRightPanelCollapsed((current) => !current)}
       />
-      <AuthModal
-        isOpen={authOpen}
-        initialMode={authMode}
-        onClose={() => setAuthOpen(false)}
-        onAuthenticated={authenticate}
-      />
+      {profileOpen && <ProfileModal account={account} onClose={() => setProfileOpen(false)} onSave={saveProfile} />}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         key={workspace?.Path}
         onSaveProvider={saveProvider}
@@ -1773,8 +1819,8 @@ export default function Desktop() {
         onAddProvider={addProvider}
         onRemoveProvider={removeProvider}
         account={account}
-        onOpenAuth={openAuth}
-        onSignOut={signOut}
+        onOpenProfile={openProfile}
+        onClearProfile={clearProfile}
       /></Suspense>}
     </div>
     </I18nProvider>

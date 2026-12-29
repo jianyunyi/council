@@ -32,6 +32,7 @@ export function toReplyPreview(message, inlineCode) {
   }
   const block = inlineCode && text.match(/\x60{3}([\w+-]*)\r?\n([\s\S]*?)\x60{3}/);
   if (block && block[2].trim()) {
+    preview.originalText = text;
     preview.content = text.replace(block[0], "").trim();
     preview.codeChange = {
       action: "preview", filePath: block[1] || "code", snippet: block[2].trimEnd(),

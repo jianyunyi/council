@@ -9,7 +9,7 @@ import {
   Download,
 } from 'lucide-react';
 import { ThemeMode, WorkspaceView } from '../types/council';
-import { CouncilBrandIcon, MagpieIcon } from './ModelIcons';
+import { CouncilBrandIcon, ModelRouteIcon } from './ModelIcons';
 
 const AI_COUNCIL_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
@@ -334,7 +334,7 @@ export const DesignSpecView: React.FC<DesignSpecViewProps> = ({
       {/* 01. Desktop Tech Stack & Magpie Flow */}
       <section className="max-w-5xl mx-auto space-y-3">
         <div className="flex items-center gap-2">
-          <MagpieIcon className="w-4 h-4 text-teal-600 dark:text-[#00C29F]" />
+          <ModelRouteIcon className="w-4 h-4 text-teal-600 dark:text-[#00C29F]" />
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
             01. Tauri + Magpie Shared Workspace Architecture
           </h2>

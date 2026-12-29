@@ -115,7 +115,7 @@ function buildProgressFromGitHub(
   const merged = Boolean(detail.mergedAt);
   const total = checkRuns.length;
   const passed = checkRuns.filter(
-    (c) => c.conclusion === 'success' || c.conclusion === 'neutral' || c.conclusion === 'skipped'
+    (c) => c.conclusion === 'success'
   ).length;
   const failed = checkRuns.filter(
     (c) =>
@@ -163,9 +163,9 @@ function buildProgressFromGitHub(
     statusText = 'Checks 运行中';
     statusTone = 'running';
     stage3Note = 'Queued';
-    countLabel = '预计';
-    countValue = Math.max(12, running * 18);
-    countUnit = 'sec';
+    countLabel = '运行中';
+    countValue = running;
+    countUnit = '项';
   } else if (total > 0 && passed === total) {
     routeProgress = 92;
     statusText = '全部检查通过 · 待合并';
@@ -255,47 +255,30 @@ export async function fetchGitHubPrFiles(repo: string, number: number): Promise<
 
 export function getFallbackPrProgress(pr: PullRequestItem): PullRequestProgress {
   if (pr.progress) return pr.progress;
-  const totalFiles = Math.max(1, pr.diffs.length);
-  const appliedRecs = pr.recommendations.filter((r) => r.applied).length;
-  const totalRecs = pr.recommendations.length;
-
-  if (pr.status === 'approved') {
-    return {
-      stage1Label: 'Build',
-      stage1Note: '0:42',
-      stage2Label: 'Checks',
-      stage2Note: `${Math.max(14, totalRecs)} of ${Math.max(14, totalRecs)} passed`,
-      stage3Label: 'Live',
-      stage3Note: 'Merged',
-      statusText: '已通过并合并',
-      statusTone: 'success',
-      routeProgress: 100,
-      countLabel: '已完成',
-      countValue: 100,
-      countUnit: '%',
-      checksPassed: Math.max(14, totalRecs),
-      checksTotal: Math.max(14, totalRecs),
-      metaRightLabel: `${totalFiles} files`,
-    };
-  }
-
-  const passed = totalRecs > 0 ? Math.max(1, appliedRecs + 14) : 14;
-  const total = totalRecs > 0 ? totalRecs + 19 : 21;
+  const stage = pr.taskStatus;
+  const merged = stage === 'merged';
+  const committed = merged || stage === 'committed';
+  const reviewed = committed || stage === 'review';
+  const tested = reviewed || stage === 'tested';
+  const status: Record<string, string> = {
+    isolated: '等待写入', written: '等待隔离测试通过', tested: '等待审查差异',
+    review: '等待授权提交', committed: '等待用户合入', merged: '已合入', discarded: '已丢弃',
+  };
   return {
-    stage1Label: 'Build',
-    stage1Note: '0:42',
-    stage2Label: 'Checks',
-    stage2Note: `${Math.min(passed, total)} of ${total} passed`,
-    stage3Label: 'Live',
-    stage3Note: 'Queued',
-    statusText: pr.status === 'changes-requested' ? '存在待修复项' : 'Checks running',
-    statusTone: pr.status === 'changes-requested' ? 'error' : 'running',
-    routeProgress: 50,
-    countLabel: 'Live in',
-    countValue: 36,
-    countUnit: 'sec',
-    checksPassed: Math.min(passed, total),
-    checksTotal: total,
-    metaRightLabel: `${totalFiles} files`,
+    stage1Label: '工作树',
+    stage1Note: stage === 'discarded' ? '已丢弃' : stage === 'isolated' ? '已隔离' : '已写入',
+    stage2Label: '审查',
+    stage2Note: reviewed ? '已生成差异' : tested ? '待审查' : '尚未审查',
+    stage3Label: '合入',
+    stage3Note: merged ? '已合入' : committed ? '已提交' : '未提交',
+    statusText: (stage && status[stage]) || '无任务进度记录',
+    statusTone: merged ? 'success' : 'warning',
+    routeProgress: merged ? 100 : reviewed ? 50 : 0,
+    countLabel: '差异',
+    countValue: pr.diffs.length,
+    countUnit: '个文件',
+    checksPassed: 0,
+    checksTotal: 0,
+    metaRightLabel: '本地工作树',
   };
 }
