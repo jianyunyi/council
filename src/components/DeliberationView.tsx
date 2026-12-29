@@ -97,7 +97,7 @@ interface DeliberationViewProps {
   onToggleReaction: (messageId: string, emoji: string) => void;
   onSendMessage: (text: string) => void;
   onDelegateAgent?: (payload: DelegateAgentPayload) => void;
-  onRetrySeat?: () => void;
+  onRetrySeat?: (messageId: string) => void;
   onApprovalDecision: (messageId: string, decision: 'approved' | 'skipped' | 'chat') => void;
   onNavigateView: (view: WorkspaceView, agentId?: string) => void;
   onOpenBrowser?: (url: string) => void;
@@ -1302,10 +1302,9 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                         onDelegateAgent={msg.liveMeta?.mode === 'error' ? undefined : onDelegateAgent}
                         canRetry={Boolean(
                           msg.liveMeta?.mode === 'error' &&
-                            msg.liveMeta?.retryable &&
-                            msg === messages.at(-1)
+                            msg.liveMeta?.retryable
                         )}
-                        onRetrySeat={onRetrySeat}
+                        onRetrySeat={onRetrySeat && (() => onRetrySeat(msg.id))}
                         onScrollToEnd={() =>
                           streamEndRef.current?.scrollIntoView({ behavior: 'auto' })
                         }

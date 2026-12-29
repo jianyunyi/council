@@ -381,7 +381,8 @@ func (a *App) meeting(q Request) error {
 		return nil
 	}
 	stages := [...]string{"提案", "质询", "独立评审", "方案合并"}
-	if q.Op == "step" && (session.Approved || session.Step >= len(stages)) {
+	resumeFinal := q.Op == "step" && !session.Approved && session.Step == len(stages) && session.Decision == ""
+	if q.Op == "step" && !resumeFinal && (session.Approved || session.Step >= len(stages)) {
 		return errors.New("议事环节已结束")
 	}
 	if session.requestLimitReached(w) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) {
@@ -393,6 +394,7 @@ func (a *App) meeting(q Request) error {
 	var delegated bool
 	maxRetries := min(5, max(0, w.MaxRetries))
 	attemptCount := 1
+	retryIndex := -1
 	switch q.Op {
 	case "mention":
 		if q.Text == "" {
@@ -411,35 +413,10 @@ func (a *App) meeting(q Request) error {
 			request = session.Topic
 		}
 		stage = "协同回应"
-	case "again":
-		n := len(session.Messages)
-		if n < 2 || index < 0 || index >= len(w.Roles) {
-			return errors.New("无可重试席位")
-		}
-		last := &session.Messages[n-1]
-		if max(1, last.Attempts) > maxRetries || !last.Failed || !last.Retryable || last.RetryRole != index || last.Who != w.Roles[index].Name || last.Issue != session.ID {
-			return fmt.Errorf("已达最大重试次数（%d/%d）或当前没有可重试的失败席位", max(0, last.Attempts-1), maxRetries)
-		}
-		stage = last.Stage
-		if last.Attempts > 0 {
-			attemptCount = last.Attempts + 1
-		} else {
-			attemptCount = 2
-		}
-		if last.Delegated || stage == "协同回应" {
-			delegated = last.Delegated
-			for i := n - 2; i >= 0; i-- {
-				prev := session.Messages[i]
-				if prev.Issue != session.ID {
-					break
-				}
-				if prev.Who == "我" {
-					request = prev.Text
-					break
-				}
-			}
-		}
 	case "step":
+		if resumeFinal {
+			break
+		}
 		seats := session.Seats
 		if len(seats) == 0 {
 			for i, r := range w.Roles {
@@ -453,13 +430,53 @@ func (a *App) meeting(q Request) error {
 		}
 		index = seats[session.Step%len(seats)]
 		stage = stages[session.Step]
+	case "again":
 	default:
 		return errors.New("未知议事操作")
+	}
+	if resumeFinal || q.Op == "again" {
+		for i := len(session.Messages) - 1; i >= 0; i-- {
+			m := &session.Messages[i]
+			if m.Issue != session.ID || !m.Failed || m.Retried {
+				continue
+			}
+			seat := m.RetryRole
+			if m.RetryText == "" && !m.Retryable {
+				seat = roleIndex(w, m.Who)
+			}
+			if resumeFinal {
+				if m.Stage != stages[len(stages)-1] || m.Delegated {
+					continue
+				}
+			} else if !m.Retryable || seat != index || (q.ID != "" && q.ID != m.At) {
+				continue
+			}
+			attempts := max(1, m.Attempts)
+			if attempts > maxRetries {
+				return fmt.Errorf("已达该席位最大重试次数（%d/%d），可调整重试额度后继续", attempts-1, maxRetries)
+			}
+			retryIndex, index, stage, delegated, attemptCount = i, seat, m.Stage, m.Delegated, attempts+1
+			if m.RetryText != "" {
+				request = m.RetryText
+			} else if delegated || stage == "协同回应" {
+				for j := i - 1; j >= 0; j-- {
+					prev := session.Messages[j]
+					if prev.Issue == session.ID && prev.Who == "我" {
+						request = prev.Text
+						break
+					}
+				}
+			}
+			break
+		}
+		if retryIndex < 0 {
+			return errors.New("当前没有可重试的失败席位")
+		}
 	}
 	if index < 0 || index >= len(w.Roles) || !w.Roles[index].Read {
 		return errors.New("参会角色的读取权限已撤销")
 	}
-	if len(session.Seats) > 0 && q.Op != "step" {
+	if len(session.Seats) > 0 && (q.Op != "step" || resumeFinal) {
 		seated := false
 		for _, seat := range session.Seats {
 			if seat == index {
@@ -477,8 +494,9 @@ func (a *App) meeting(q Request) error {
 			userStage = "私聊"
 		}
 		session.Messages = append(session.Messages, Message{Who: "我", Stage: userStage, Text: request, At: now(), Issue: session.ID, ReplyTo: q.ReplyTo})
-	} else if q.Op == "again" {
-		session.Messages[len(session.Messages)-1].Retryable = false
+	} else if retryIndex >= 0 {
+		session.Messages[retryIndex].Retryable = false
+		session.Messages[retryIndex].Retried = true
 	} else if q.Op == "step" {
 		session.Step++
 	}
@@ -490,12 +508,15 @@ func (a *App) meeting(q Request) error {
 		tokenLimit = min(10000, w.MaxTokens-session.Tokens)
 	}
 	answer, toolCalls, err := a.askWithTools(route, stage, request, contextOfForRequest(w, request), tokenLimit, q.TimeoutSec, &attemptCount)
+	if err == nil && !delegated && stage == "方案合并" && strings.TrimSpace(answer) == "" {
+		err = errors.New("模型未返回合并方案")
+	}
 	message := Message{Who: r.Name, Model: route.role.Model, Stage: stage, Text: answer, At: now(), Issue: session.ID, Mode: "live", Delegated: delegated, ToolCalls: toolCalls}
 	if route.base == "" {
 		message.Mode = "demo"
 	}
 	action := "议事阶段完成"
-	if q.Op == "again" {
+	if retryIndex >= 0 {
 		action = "席位重试"
 	} else if q.Op == "relay" {
 		action = "AI 接力回应"
@@ -518,13 +539,14 @@ func (a *App) meeting(q Request) error {
 		action = "席位失败"
 		message.Attempts = attemptCount
 		message.MaxRetries = maxRetries
+		message.RetryRole, message.RetryText = index, request
 		if session.requestLimitReached(w) {
 			message.Text = fmt.Sprintf("请求失败（原因：%s）。%s", reason, session.budgetSummary())
 		} else if maxRetries == 0 {
 			message.Text = fmt.Sprintf("请求失败，重试已关闭，已记录缺席。错误原因：%s", reason)
 		} else if retriesUsed < maxRetries {
 			remaining := maxRetries - retriesUsed
-			message.Retryable, message.RetryRole = true, index
+			message.Retryable = true
 			message.Text = fmt.Sprintf("请求上游模型失败（原因：%s）。当前可继续手动重试（剩余 %d/%d 次）。", reason, remaining, maxRetries)
 			if delegated {
 				action = "提及席位失败"

@@ -243,8 +243,15 @@ func TestTestTaskRejectsUnavailableContainerWithoutStateTransition(t *testing.T)
 	if err := a.handle(Request{Op: "roles", Role: 0, Member: member}); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.handle(Request{Op: "test", ID: task.ID}); err == nil || !strings.Contains(err.Error(), "隔离容器不可用") {
+		t.Fatalf("expected renamed role to retain its permission, got %v", err)
+	}
+	member.Run = false
+	if err := a.handle(Request{Op: "roles", Role: 0, Member: member}); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.handle(Request{Op: "test", ID: task.ID}); err == nil || !strings.Contains(err.Error(), "缺少运行权限") {
-		t.Fatalf("expected missing role rejection, got %v", err)
+		t.Fatalf("expected revoked permission rejection, got %v", err)
 	}
 }
 

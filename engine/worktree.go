@@ -85,7 +85,8 @@ func (a *App) work(q Request) (resultErr error) {
 		if _, e = run("git", "-C", w.Path, "worktree", "add", "-b", branch, dir, base); e != nil {
 			return fmt.Errorf("Git worktree 创建失败")
 		}
-		t := Task{ID: id, Issue: session.ID, Name: r.Name, Model: a.route(r).role.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Status: "isolated", Decision: hash(session.Decision)}
+		seat := q.Role
+		t := Task{OwnerSeat: &seat, ID: id, Issue: session.ID, Name: r.Name, Model: a.route(r).role.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Status: "isolated", Decision: hash(session.Decision)}
 		w.Tasks = append(w.Tasks, t)
 		a.save("隔离工作树", r.Name+" / "+branch)
 		return nil
@@ -98,7 +99,7 @@ func (a *App) work(q Request) (resultErr error) {
 		if t.Status != "isolated" {
 			return errors.New("任务状态不允许执行")
 		}
-		r := role(w, t.Name)
+		r := w.taskRole(t)
 		if !r.Write {
 			return errors.New("角色缺少工作树写入权限")
 		}
@@ -179,7 +180,7 @@ func (a *App) work(q Request) (resultErr error) {
 		if t.Status != "written" {
 			return errors.New("只有已写入任务可以运行测试")
 		}
-		if !role(w, t.Name).Run {
+		if !w.taskRole(t).Run {
 			return errors.New("角色缺少运行权限")
 		}
 		if !session.Approved || session.Direct {
@@ -227,7 +228,7 @@ func (a *App) work(q Request) (resultErr error) {
 		if t.Status != "review" || t.Diff == "" {
 			return errors.New("先审查差异")
 		}
-		if !role(w, t.Name).Commit {
+		if !w.taskRole(t).Commit {
 			return errors.New("角色缺少本地提交权限")
 		}
 		head, e := run("git", "-C", t.Dir, "rev-parse", "HEAD")
@@ -292,14 +293,65 @@ func (a *App) work(q Request) (resultErr error) {
 		if t.Status == "committed" || t.Status == "merged" {
 			return errors.New("提交任务不可自动删除")
 		}
-		_, _ = run("git", "-C", w.Path, "worktree", "remove", "--force", t.Dir)
-		_, _ = run("git", "-C", w.Path, "branch", "-D", t.Branch)
-		t.Status = "discarded"
-		a.save("丢弃独立工作树", t.ID)
+		if err := discardTaskWorktree(w.Path, t); err != nil {
+			return err
+		}
+		if t.Status != "discarded" {
+			t.Status = "discarded"
+			a.save("丢弃独立工作树", t.ID)
+		}
 		return nil
 	default:
 		return errors.New("未知任务操作")
 	}
+}
+func discardTaskWorktree(repo string, t *Task) error {
+	git := func(args ...string) (string, error) {
+		return run("git", append([]string{"-C", repo}, args...)...)
+	}
+	registered := func() (bool, error) {
+		out, err := git("worktree", "list", "--porcelain", "-z")
+		if err != nil {
+			return false, fmt.Errorf("无法核实 Git 工作树登记：%s", out)
+		}
+		for _, field := range strings.Split(out, "\x00") {
+			if path, ok := strings.CutPrefix(field, "worktree "); ok && strings.EqualFold(filepath.Clean(path), filepath.Clean(t.Dir)) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	exists, err := registered()
+	if err != nil {
+		return err
+	}
+	if exists {
+		if out, err := git("worktree", "remove", "--force", "--", t.Dir); err != nil {
+			return fmt.Errorf("Git 工作树删除失败，未删除分支：%s", out)
+		}
+		if exists, err = registered(); err != nil {
+			return err
+		} else if exists {
+			return errors.New("Git 工作树仍在登记中，未删除分支")
+		}
+	}
+	if _, err := os.Lstat(t.Dir); !os.IsNotExist(err) {
+		return errors.New("无法确认工作树目录已删除，未删除分支")
+	}
+	out, err := git("branch", "--list", "--format=%(refname:short)", "--", t.Branch)
+	if err != nil {
+		return fmt.Errorf("无法核实任务分支：%s", out)
+	}
+	if strings.TrimSpace(out) != "" {
+		if out, err := git("branch", "-D", "--", t.Branch); err != nil {
+			return fmt.Errorf("工作树已清理，任务分支删除失败，可重试：%s", out)
+		}
+		out, err = git("branch", "--list", "--format=%(refname:short)", "--", t.Branch)
+		if err != nil || strings.TrimSpace(out) != "" {
+			return errors.New("无法确认任务分支已删除，可重试")
+		}
+	}
+	return nil
 }
 func (a *App) runTaskTest(t *Task, runContainer func() (string, error)) error {
 	before, _, err := taskSnapshot(t)
@@ -398,9 +450,28 @@ func roleIndex(w *Workspace, name string) int {
 	}
 	return -1
 }
-func role(w *Workspace, name string) Role {
-	i := roleIndex(w, name)
-	if i < 0 {
+
+// Roles are appended or edited in place, so their seat is stable across renames.
+func (w *Workspace) bindTaskOwners() {
+	for i := range w.Tasks {
+		t := &w.Tasks[i]
+		if t.OwnerSeat == nil {
+			seat := roleIndex(w, t.Name)
+			t.OwnerSeat = &seat
+		}
+	}
+}
+
+func (w *Workspace) taskOwnerSeat(t *Task) int {
+	if t.OwnerSeat == nil {
+		return roleIndex(w, t.Name)
+	}
+	return *t.OwnerSeat
+}
+
+func (w *Workspace) taskRole(t *Task) Role {
+	i := w.taskOwnerSeat(t)
+	if i < 0 || i >= len(w.Roles) {
 		return Role{}
 	}
 	return w.Roles[i]

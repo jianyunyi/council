@@ -595,11 +595,12 @@ export default function Desktop() {
     githubPrs[0];
   const safeActivePr = activePr ?? EMPTY_PULL_REQUEST;
   const connected = (workspace?.Providers ?? []).filter((p) => p.connected);
+  const taskOwnerSeat = (t) => t.OwnerSeat ?? roles.findIndex((r) => r.Name === t.Name);
   const agents = roles.map((r, i) => {
     const exact = connected.find((p) => p.defaultModel === r.Model || p.availableModels?.includes(r.Model));
     const provider = exact || connected.find((p) => !p.isCustom && p.modelKey.toLowerCase() === r.Name.toLowerCase());
     const list = tasks.filter(
-        (t) => t.Name === r.Name && t.Status !== "discarded",
+        (t) => taskOwnerSeat(t) === i && t.Status !== "discarded",
       ),
       task = list.find((t) => t.ID === selectedTask) || list.at(-1);
     const sandbox = (t) => ({
@@ -654,7 +655,7 @@ export default function Desktop() {
     };
   });
   const enabled = agents.filter((a) => a.enabledInWorkspace),
-    actor = enabled.find((a) => a.id === agentId) || enabled[0],
+    actor = agents.find((a) => a.id === agentId) || enabled[0],
     task = actor?.task;
   const participants = activeSession?.Seats?.length
     ? enabled.filter((a) => activeSession.Seats.includes(Number(a.id))) : enabled;
@@ -674,6 +675,19 @@ export default function Desktop() {
     senderHandle: m.Who === "我" ? "You" : "@" + m.Who.toLowerCase(),
     preview: m.Text.slice(0, 160),
   }]));
+  const retrySeat = (m) => m.RetryRole;
+  const canRetry = (m) => m?.Failed && m.Retryable && !m.Retried && m.Issue === activeSession?.ID &&
+    (m.Attempts || 1) <= w.MaxRetries && roles[retrySeat(m)]?.Read &&
+    (!activeSession.Seats?.length || activeSession.Seats.includes(retrySeat(m))) &&
+    (!w.MaxCalls || activeSession.Calls < w.MaxCalls) && (!w.MaxTokens || activeSession.Tokens < w.MaxTokens) &&
+    (!w.MaxRounds || activeSession.Round <= w.MaxRounds);
+  const lastFailure = messages.findLast(canRetry);
+  const retryMessage = (m) => {
+    if (!canRetry(m) || pending.current) return;
+    const Role = retrySeat(m);
+    speak(roles[Role].Name);
+    void call("again", { Role, ID: m.At });
+  };
   const displayMessages = messages
     .map((m) => ({
       id: m.At,
@@ -692,8 +706,8 @@ export default function Desktop() {
         modelUsed: m.Model,
         errorReason: m.Error || undefined,
         attempts: m.Attempts || undefined,
-        maxRetries: m.Retryable && m === messages.at(-1) ? w.MaxRetries : m.Attempts ? (m.MaxRetries ?? 0) : undefined,
-        retryable: Boolean(m.Retryable),
+        maxRetries: canRetry(m) ? w.MaxRetries : m.Attempts ? (m.MaxRetries ?? 0) : undefined,
+        retryable: Boolean(canRetry(m)),
       } : undefined,
       reaction: messageReactions[m.At],
     }));
@@ -712,12 +726,6 @@ export default function Desktop() {
       replyTo: outgoing.reply,
       pending: true,
     });
-  const lastFailure = messages.at(-1);
-  const canRetrySeat = lastFailure?.Retryable && lastFailure.Issue === activeSession?.ID &&
-    (lastFailure.Attempts || 1) <= w.MaxRetries && roles[lastFailure.RetryRole]?.Read &&
-    roles[lastFailure.RetryRole].Name === lastFailure.Who &&
-    (!w.MaxCalls || activeSession.Calls < w.MaxCalls) && (!w.MaxTokens || activeSession.Tokens < w.MaxTokens) &&
-    (!w.MaxRounds || activeSession.Round <= w.MaxRounds);
   const streaming = busy && ["step", "mention", "relay", "again"].includes(busyLabel);
   const speaker = agents.find((a) => a.name === speaking);
   if (streaming && (stream || liveToolCalls.length > 0))
@@ -912,14 +920,14 @@ export default function Desktop() {
     setSelectedTask(t.ID);
     setSelectedReviewId(t.ID);
     if (t.Status === "written") {
-      nav("sandbox", agents.find((agent) => agent.name === t.Name)?.id);
+      nav("sandbox", agents[taskOwnerSeat(t)]?.id);
       return;
     }
     if (!op || (["commit", "merge"].includes(op) && view !== "review")) {
       nav("review");
       return;
     }
-    speak(t.Name);
+    speak(agents[taskOwnerSeat(t)]?.name || t.Name);
     const res = await call(op, { ID: t.ID });
     if (res && !res.Error && op === "inspect") nav("review");
   };
@@ -959,7 +967,7 @@ export default function Desktop() {
       sharedFiles={shared}
       onInspectSharedFile={(f) => {
         setSelectedTask(f.task.ID);
-        nav("sandbox", agents.find((a) => a.name === f.task.Name)?.id);
+        nav("sandbox", agents[taskOwnerSeat(f.task)]?.id);
       }}
       onSelectView={nav}
       onApplyRecommendation={applyRecommendation}
@@ -1116,12 +1124,9 @@ export default function Desktop() {
                   >
                     预算 · {w.ContextMode === "last_only" ? "极简接力" : w.ContextMode === "full" ? "完整上下文" : "摘要接力"}
                   </button>
-                  {canRetrySeat && (
+                  {lastFailure && (
                       <button disabled={busy}
-                        onClick={() => {
-                          speak(messages.at(-1).Who);
-                          call("again", { Role: messages.at(-1).RetryRole });
-                        }}
+                        onClick={() => retryMessage(lastFailure)}
                       >
                         重试席位
                       </button>
@@ -1155,9 +1160,13 @@ export default function Desktop() {
                       >
                         {busy ? "处理中…" : "继续 · " + stages[currentStage]}
                       </button>
+                    ) : !activeSession.Decision ? (
+                      <button disabled={busy} onClick={() => call("step", { Role: -1 })}>
+                        {busy ? "处理中…" : "继续 · 方案合并"}
+                      </button>
                     ) : (
                       <button
-                        disabled={busy || !activeSession?.Decision}
+                        disabled={busy}
                         onClick={() => call("approve")}
                       >
                         裁决通过
@@ -1221,13 +1230,7 @@ export default function Desktop() {
                     setSendingPrompt({ value, session: activeSession?.ID, workspace: w.Path, at: new Date() });
                     void call("mention", { Role: Number(target.id), Text: value });
                   } : undefined}
-                  onRetrySeat={canRetrySeat && !busy
-                      ? () => {
-                          speak(messages.at(-1).Who);
-                          call("again", { Role: messages.at(-1).RetryRole });
-                        }
-                      : undefined
-                  }
+                  onRetrySeat={!busy ? (id) => retryMessage(messages.find((m) => m.At === id)) : undefined}
                   replyingTo={reply}
                   onSetReplyingTo={quote}
                   onToggleReaction={toggleReaction}
