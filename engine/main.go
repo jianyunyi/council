@@ -36,6 +36,8 @@ type Message struct {
 	Attempts, MaxRetries                     int         `json:",omitempty"`
 	ReplyTo                                  string      `json:",omitempty"`
 	Delegated                                bool        `json:",omitempty"`
+	RetryText                                string      `json:",omitempty"`
+	Retried                                  bool        `json:",omitempty"`
 	ToolCalls                                []ToolTrace `json:",omitempty"`
 }
 type Event struct{ At, Issue, Action, Detail, Prev, Hash string }
@@ -52,6 +54,7 @@ type Task struct {
 	Pushed                                                                                                           bool
 	Files                                                                                                            []string
 	DesignFiles                                                                                                      []string
+	OwnerSeat                                                                                                        *int `json:",omitempty"`
 }
 type Workspace struct {
 	Name, Path, Exclude            string
@@ -79,6 +82,7 @@ func (w *Workspace) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*w = Workspace(current)
+	w.bindTaskOwners()
 	for i := range w.Providers {
 		p := &w.Providers[i]
 		if p.APIBaseURL != "" {
@@ -449,6 +453,7 @@ func (a *App) handle(q Request) error {
 				return errors.New("角色名称重复")
 			}
 		}
+		w.bindTaskOwners()
 		if q.Role < 0 {
 			w.Roles = append(w.Roles, r)
 		} else {

@@ -17,6 +17,7 @@ import { useI18n } from '../utils/i18n';
 type Task = {
   ID: string;
   Name: string;
+  OwnerSeat?: number;
   Title: string;
   Model: string;
   Branch: string;
@@ -45,11 +46,16 @@ const roleActions = new Set([
 ]);
 function timeline(tasks: Task[], events: AuditEvent[]) {
   const groups = new Map<string, Task[]>();
+  const historicalOwners = new Map<string, Task[]>();
   const points = new Map<string, Point[]>();
   for (const task of tasks) {
-    const group = groups.get(task.Name) ?? [];
+    const owner = task.OwnerSeat != null && task.OwnerSeat >= 0 ? `seat:${task.OwnerSeat}` : `name:${task.Name}`;
+    const group = groups.get(owner) ?? [];
     group.push(task);
-    groups.set(task.Name, group);
+    groups.set(owner, group);
+    const history = historicalOwners.get(task.Name) ?? [];
+    history.push(task);
+    historicalOwners.set(task.Name, history);
     points.set(task.ID, []);
   }
   const records: Point[] = [];
@@ -75,7 +81,7 @@ function timeline(tasks: Task[], events: AuditEvent[]) {
         if (roleActions.has(event.Action)) {
           const owner = detail.split(' / ')[0];
           task = tasks.find((t) => t.ID === owner);
-          const group = groups.get(owner);
+          const group = historicalOwners.get(owner);
           if (!task && group?.length === 1) task = group[0];
         }
     }
@@ -117,7 +123,10 @@ export const WorktreeView: React.FC<WorktreeViewProps> = ({
   const [width, setWidth] = useState(32);
   const container = useRef<HTMLDivElement>(null);
   const current = tasks.find((task) => task.ID === selected) ?? tasks.at(-1);
-  const agent = agents.find((a) => a.name === current?.Name);
+  const taskAgent = (task: Task) => agents.find((a) =>
+    task.OwnerSeat == null ? a.name === task.Name : a.id === String(task.OwnerSeat),
+  );
+  const agent = current && taskAgent(current);
   const position = (time: number) => (span ? (100 * (time - start)) / span : 0);
   const currentPoints = current ? points.get(current.ID)! : [];
   const status: Record<string, string> = {
@@ -203,14 +212,15 @@ export const WorktreeView: React.FC<WorktreeViewProps> = ({
                     : '—'}
               </div>
             </div>
-            {[...groups].map(([name, items]) => {
-              const member = agents.find((a) => a.name === name);
-              const hidden = collapsed.has(name);
+            {[...groups].map(([owner, items]) => {
+              const member = taskAgent(items[0]);
+              const name = member?.name ?? items[0].Name;
+              const hidden = collapsed.has(owner);
               const dates = items
                 .flatMap((task) => points.get(task.ID)!.map((p) => p.time))
                 .sort((a, b) => a - b);
               return (
-                <div key={name} className="border-b border-[var(--border-hairline)]">
+                <div key={owner} className="border-b border-[var(--border-hairline)]">
                   <div className={grid + ' bg-[var(--surface-panel)]/50'}>
                     <div className="px-3 py-2.5 flex items-center gap-2 min-w-0 border-r border-[var(--border-hairline)]">
                       <button
@@ -219,8 +229,8 @@ export const WorktreeView: React.FC<WorktreeViewProps> = ({
                         onClick={() =>
                           setCollapsed((prev) => {
                             const next = new Set(prev);
-                            if (hidden) next.delete(name);
-                            else next.add(name);
+                            if (hidden) next.delete(owner);
+                            else next.add(owner);
                             return next;
                           })
                         }
@@ -394,7 +404,7 @@ export const WorktreeView: React.FC<WorktreeViewProps> = ({
                 <h2 className="text-sm font-semibold break-all">{current.Title}</h2>
               </div>
               <div className="text-[var(--text-secondary)] break-all">
-                {current.Name} · {current.Model}
+                {agent?.name ?? current.Name} · {current.Model}
               </div>
               <code className="block break-all text-[var(--text-muted)]">{current.Branch}</code>
               <div className="flex justify-between border-y border-[var(--border-hairline)] py-2.5">

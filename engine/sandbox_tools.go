@@ -103,10 +103,11 @@ func (a *App) sandboxTool(actor string, call sandboxCall) (map[string]any, error
 		return nil, errors.New("请先打开工作区会话")
 	}
 	session := w.ActiveSession()
-	r := role(w, actor)
-	if !r.Read {
+	seat := roleIndex(w, actor)
+	if seat < 0 || !w.Roles[seat].Read {
 		return nil, errors.New("角色缺少当前会话读取权限")
 	}
+	r := w.Roles[seat]
 	switch call.Name {
 	case "sandbox_status":
 		if err := decodeSandboxArguments(call.Arguments, &struct{}{}); err != nil {
@@ -114,7 +115,7 @@ func (a *App) sandboxTool(actor string, call sandboxCall) (map[string]any, error
 		}
 		tasks := []map[string]any{}
 		for _, task := range w.Tasks {
-			if task.Issue == session.ID && task.Name == actor && task.Status != "discarded" {
+			if task.Issue == session.ID && w.taskOwnerSeat(&task) == seat && task.Status != "discarded" {
 				tasks = append(tasks, map[string]any{"task_id": task.ID, "title": task.Title, "branch": task.Branch, "status": task.Status, "test": task.Test})
 			}
 		}
@@ -145,7 +146,7 @@ func (a *App) sandboxTool(actor string, call sandboxCall) (map[string]any, error
 			return nil, errors.New("缺少任务 ID")
 		}
 		index := taskIndex(w, args.TaskID)
-		if index < 0 || w.Tasks[index].Name != actor {
+		if index < 0 || w.taskOwnerSeat(&w.Tasks[index]) != seat {
 			return nil, errors.New("只能请求当前会话中分配给本角色的任务")
 		}
 		if !session.Approved || session.Direct {
