@@ -1,8 +1,21 @@
 # Council 当前交接
 
-更新于 2026-12-28。当前分支为 `fix/desktop-github-and-gateway`，基于 `main` 的 `f281177`。0.3.2 为本轮 PR 验证包，未发布到 GitHub Release。
+更新于 2026-12-29。`release/v0.3.7` 基于 `origin/main` 的 `b168193`。0.3.7 使用主线的可选 token 上限，兼容 0.3.6 的不限额工作区。发布标签与 PR 使用同一提交，主线合并由维护者决定。
 
 ## 当前交付
+
+- [Council 0.3.7 Windows x64 安装包](https://github.com/jianyunyi/council/releases/tag/v0.3.7)采用 NSIS，文件名为 `Council_0.3.7_x64-setup.exe`。校验值见同一版本的 `SHA256SUMS.txt`。安装包未签名，Windows 可能显示 SmartScreen 提示。
+- 变更包括计轮和重试、测试与审查快照、审计导出恢复、跨会话任务索引、真实评审状态、本地个人资料、浏览器接管、外部网关与本机反代。固定权限只读，尚未接入的设置标明状态。见[决策 11～15](decisions.md)和[验证记录](verification.md)。
+- 暂无待确认产品分歧。下一项验证为恢复 Docker Desktop 后复跑桌面检查，确认断网容器可以运行任务脚本。真实计费模型和应用内 GitHub 远端写入未验证。
+
+## 2026-12-29 发布前本地验证
+
+- 本地便携包 `work/audit-1229/Council-0.3.5-local-win-x64.zip`，SHA-256 为 `AD07E74648299210C4E48E45FCB452D210C6AC55480FEFB5B548DE28459AE5EA`。已逐项读取压缩包并与原文件比对。完整解压后启动，包内有 `SHA256SUMS.txt`。
+- 直接运行 `work/audit-1229/Council/council.exe`，保留同目录的引擎、Node、LICENSE 和 adapter。验证使用隔离的应用数据目录。未替换系统安装，未签名或发布。程序 SHA-256 为 `BCA1B6691F97BB9D8BC92E146843F6008E36867A8AE2489979F55AEA3E90DE59`，引擎为 `4CC3C152B41C6E9568B3365855DDDCDF02AA306CD0B49CB162F97799AF1B53EF`。
+
+## 2026-12-28 历史交付
+
+分支 `fix/desktop-github-and-gateway` 基于 `main` 的 `f281177`，0.3.2 是当时的 PR 验证包。
 
 - Windows x64 安装包位于 `work/pr-0.3.2/Council_0.3.2_x64-setup.exe`，SHA-256 为 `0A800DB3F28A036E50E5F3029C83F0695F343829AECE1DA6505BF440944A16CF`。未签名，Windows 可能显示 SmartScreen 提示。
 - 0.3.2 使用解包程序验证。先前同号修复版 0.3.1 的本机安装与备份记录保留在 `work/desktop-1228/`。两个版本的测试记录分开列出。

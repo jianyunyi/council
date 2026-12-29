@@ -1,5 +1,70 @@
 # Council 实施与验收
 
+## 0.3.7 Windows x64 发布验证
+
+2026-12-29 使用 `npm run desktop:build` 生成 `Council_0.3.7_x64-setup.exe`。安装包 SHA-256 为 `57aacb61b7f0d4decc6f5517987cb501255e65aae470f43fb91abb8e062fffc4`。安装器和解包程序均为 0.3.7。引擎、Node、适配器和许可证与构建目录一致。主程序仅有 Tauri 写入的 NSIS 类型标记不同。以下桌面检查运行的是从安装包解出的程序，未运行安装向导或覆盖用户安装。
+
+| 检查 | 结果 | 本地证据 |
+| --- | --- | --- |
+| 构建和单元测试 | Node 20 项、Go 引擎、Rust 2 项通过 | `work/audit-1229/releasebuild.log`、`releasetest.log`、`releaserust.log`，解包见 `work/release-0.3.7/extract.log` |
+| 原生窗口 | 6 项通过 | `work/windows-local-fixes/native-Hnq007/report.json` |
+| 新工作区与离线错误 | 37 项通过 | `work/v3-desktop/run-Qvj3di/result.json` |
+| 0.3.6 数据恢复与真实 gh 只读同步 | 38 项通过 | `work/v3-desktop/run-wuDZwQ/result.json` |
+
+从 GitHub 下载 0.3.6 并核对发布散列后，用旧版创建隔离测试数据。首次测试因假定旧版始终显示 10000 token 上限而失败。更新测试后确认，0.3.6 的无上限工作区在 0.3.7 中显示 ∞，预算设置保留 0。新建工作区仍默认 10000。模型调用使用本机测试服务。Docker 未启动，验证了拒绝执行和重试路径。
+
+## 主线功能核查
+
+2026-12-29，`b168193` 加本地修改。以下日志位于 `work/audit-1229/`，桌面数据、测试仓库和 WebView2 配置均隔离。生产入口为 `src/main.jsx` 和 `src/DesktopV2.jsx`。用 Vite 构建产物的模块表核对了 50 个 src 模块，其中 38 个组件文件。清单为 `production.json`，可用同目录的 `inventory.mjs` 重新生成。另有 30 个未进入该构建的组件文件，含旧原型。历史设计和样例中的 Magpie 文案保留，生产资源检索无匹配。
+
+| 范围 | 结果和证据 |
+| --- | --- |
+| 引擎与适配器 | `coverage3.log` 记录 Go 48 项通过、语句覆盖 80.0%，函数明细见 `functions.txt`。`vet4.exit` 为 0。`nodefinal.log` 记录 Node 20 项通过，`rust3.log` 记录 Rust 2 项通过。`finalbuild.log` 为桌面发行构建，随后重新编译并替换了交付目录的独立 Go 引擎 |
+| GitHub 与旧版恢复 | 初次 36 项通过，扩展后 38 项通过。沿用本机已登录 gh 只读查询账号、仓库、PR、轮询和文件差异，加载 0.3.2 创建的测试会话。页面错误、控制台错误和 CSP 违规均为零。见 `expandedonline.log` 和 `work/v3-desktop/run-xkDSRs/result.json` |
+| 离线与异常 | 初次 35 项通过，扩展后 37 项通过。验证未登录、缺少 gh、代理不可达、网关 503、重试额度耗尽后的缺席、Docker 不可用后的重试、甘特图打开对应沙盒、命令面板新增角色并重载核对权限。见 `expanded.log` 和 `work/v3-desktop/run-z4q3nj/result.json` |
+| 原生窗口 | 6 项通过。无可见终端、目录选择与取消、新建目录、Git 初始化和已有分支导入。见 `nativefinal.log` 和 `work/windows-local-fixes/native-aP291n/report.json` |
+| Edge 组件 | 5 项通过。小视口菜单、连接成功和失败、键盘和拖动、外观设置、复制失败与重试、减少动效。见 `interactionfinal.log` 和 `work/windows-local-fixes/interaction-hEdmRP/result.json` |
+
+### 组件与验证方式
+
+以下按源文件列出生产组件。桌面流程覆盖了主要交互，辅助图标、动效和各语言组合只核对接线与构建，未逐个像素或逐分支验收。
+
+| 组件 | 核对内容 |
+| --- | --- |
+| TopBar、LeftSidebar、PaneSeparator、CreateUserWorkspaceModal、NewSessionModal、CommandPaletteModal、GooQuickMenu、BouncingDotTabs | 创建、导入、导航、会话切换、布局拖动与键盘、重载恢复，核对命令入口 |
+| AccountDock、ProfileModal、UserAvatar、SettingsModal、MorphSelect、PlugConnectButton、ToastStack | 个人资料增改清除、只读规则、未接入标识、供应商连接和报错通知 |
+| RoleManagerModal、AgentDetailModal、ModelIcons、SkillTagInputBar、MentionPickerComposer | 角色配置与授权路径、选择席位、委派、私聊和引用。Skill 说明不会授予执行权限 |
+| DeliberationView、StreamingReply、CompletedTaskChecklist、CopyStreamButton、ToolCallStrip | 首段 SSE、重试、工具事件、消息顺序、代码预览与复制保真。工具协议和计量使用本机模拟上游 |
+| ReviewView、DiffViewer、PrProgressMorphCard、RightPanel、AuditSummaryPanel | GitHub 只读差异、本地任务来源及实际状态、跨会话审计。未以模拟检查数或计时作为验收结果 |
+| SandboxView、WorktreeView、BrowserView、NativeBrowserPage | 隔离工作树、任务和文档关联、沙盒失败保留任务、WebView2 窗口边界、接管后拒绝 AI 请求及手动恢复 |
+| EyeTracker、OpeningSplash、ScrambleText、Signature | 核对启动和外观入口，未单独测量动效时序 |
+
+### 复现与边界
+
+- `failed.log` 复现请求预算为 1 时发出 4 次请求、接力跳阶段、追问丢失和设置部分生效。`reviewfailed.log` 复现中文文件无法审查、JSONL 受损后未恢复。修复回归见 `limits.log`、`review2.log`、`treecheck.log` 和 `coverage3.log`。
+- 临时真实 Git 仓库覆盖任务快照、测试过程中修改、提交失败重试、其他暂存文件、提交和本地合并。通过回调模拟容器成功，不在宿主机执行任务生成的脚本。`proxy.log` 使用本机 HTTP 上游核对鉴权、流式转发、返回码和停止。
+- `finaloffline.log` 通知悬停超时，`onlinefinal.log` 右栏拖动未达到目标。改用前排通知定位并等待拖动后的画面更新，保留展开间距与栏宽断言。后续在线及离线检查均通过。组件测试首次并行加载超时，单跑通过。
+- `docker.log` 记录 Docker Desktop 启动超时，后端日志显示 Secrets Engine 无法将 `engine.sock` 重命名为 `.stale`，Windows 错误 1920。未删除该文件或重置 Docker。尚未验证真实容器成功、真实计费模型、GitHub 远端写入、安装向导和跨屏 DPI 切换。独立代理复核因服务返回 403 未执行。
+
+### 本机复测
+
+在仓库根目录依次运行，在线检查需要可用的 gh 登录和旧版测试包。各桌面检查应串行执行。
+
+```powershell
+npm test
+go vet ./...
+cargo test --manifest-path src-tauri/Cargo.toml
+node tests/desktop/interaction-components.mjs
+$app = 'work/audit-1229/Council'
+node tests/desktop/native-probe.mjs "$app/council.exe"
+$env:COUNCIL_TEST_GITHUB_ERRORS = '1'
+node tests/desktop/verify.mjs $app
+Remove-Item Env:COUNCIL_TEST_GITHUB_ERRORS
+$env:COUNCIL_TEST_GITHUB_REPO = 'jianyunyi/council'
+$env:COUNCIL_TEST_GITHUB_POLL = '1'
+node tests/desktop/verify.mjs $app work/pr-0.3.2/payload
+```
+
 ## 席位错误、GitHub 与启动
 
 2026-12-28。安装包信息见[交接记录](handoff.md)。桌面测试使用隔离的应用数据和 WebView2 目录。

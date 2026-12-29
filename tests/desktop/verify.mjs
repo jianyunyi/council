@@ -266,7 +266,9 @@ const terminalSeparator = (page) => page.getByRole('separator', {name: '调整�
 const editor = (page) => page.getByRole('textbox', {name: 'Message composer'});
 const primaryTab = (page, name) => page.getByRole('navigation', {name: 'Primary workspace navigation'}).getByRole('tab', {name, exact: true});
 
-async function checkSession(page, topic, hasProposal) {
+// 0.3.6 stored MaxTokens=0 and displayed only usage. Upgrades must preserve that setting.
+let tokenLimit = '10000';
+async function checkSession(page, topic, hasProposal, legacyDisplay = false) {
   const main = area(page);
   const other = topic === alpha ? beta : alpha;
   await main.locator('p').filter({ hasText: topic }).first().waitFor();
@@ -276,12 +278,13 @@ async function checkSession(page, topic, hasProposal) {
   const transcript = await main.innerText();
   assert.ok(!transcript.includes(other), 'Messages from the other session leaked');
   assert.equal(transcript.includes('最小可验证行为'), hasProposal);
-  if (hasProposal) {
-    assert.match(transcript, /1\s*\/\s*12\s*·\s*[1-9][0-9]*\s*\/\s*10000 tokens/);
-    assert.match(transcript, /Demo/);
-  } else {
-    assert.match(transcript, /0\s*\/\s*12\s*·\s*0\s*\/\s*10000 tokens/);
-  }
+  const usage = transcript.match(/(\d+)\s*\/\s*12\s*·\s*(\d+)(?:\s*\/\s*(\d+|∞))? tokens/);
+  assert.ok(usage, 'Missing request and token counters');
+  assert.equal(Number(usage[1]), hasProposal ? 1 : 0);
+  assert.equal(Number(usage[2]) > 0, hasProposal);
+  if (legacyDisplay && !hasProposal && !usage[3]) tokenLimit = '∞';
+  assert.equal(usage[3], legacyDisplay && tokenLimit === '∞' ? undefined : tokenLimit);
+  if (hasProposal) assert.match(transcript, /Demo/);
 }
 
 try {
@@ -301,10 +304,10 @@ try {
     await area(page).getByText('Demo', { exact: true }).waitFor();
     await capture(page, '01-offline-proposal');
     await startSession(page, beta);
-    await checkSession(page, beta, false);
+    await checkSession(page, beta, false, Boolean(previous));
     await capture(page, '02-new-session');
     await entry(page, alpha).click();
-    await checkSession(page, alpha, true);
+    await checkSession(page, alpha, true, Boolean(previous));
     await capture(page, '03-switch-back');
     report.checks.push('Two sessions have independent messages, stage, usage and active selection');
   }, previous || payload);
@@ -620,6 +623,7 @@ try {
     await page.getByRole('button', { name: /^预算 · (摘要接力|完整上下文|极简接力)$/ }).click();
     const budget = page.getByRole('dialog');
     if (previous) {
+      assert.equal(await budget.locator('input[name=MaxTokens]').inputValue(), tokenLimit === '∞' ? '0' : tokenLimit);
       await budget.locator('input[name=AutoRetry]').uncheck();
       await budget.locator('input[name=MaxRetries]').fill('1');
     } else {
@@ -663,7 +667,7 @@ try {
     await area(page).getByText('Live API', { exact: true }).waitFor();
     const main = await area(page).innerText();
     assert.ok(main.includes(partial + final), 'Final SSE output missing');
-    assert.match(main, /37\s*\/\s*10000 tokens/);
+    assert.match(main, new RegExp(`37\\s*/\\s*${tokenLimit} tokens`));
     assert.deepEqual(report.requests, [{ model: 'deepseek-chat', stream: true, includesAlpha: false, includesBeta: true }]);
     await capture(page, '06-stream-complete');
     report.checks.push('Loopback response, Live API label, token count and session-scoped HTTP context');

@@ -10,7 +10,7 @@
 | 产品约定与协作流程 | [AGENTS.md](../AGENTS.md) |
 | 为什么选这个方向 | [决策记录](decisions.md) |
 | 能读什么、何时允许运行、什么不能分享 | [权限和敏感信息](permissions.md) |
-| 本轮验证了什么、复测命令 | [验证记录](verification.md)的本地修复包章节 |
+| 本轮验证了什么、复测命令 | [验证记录](verification.md)最新章节 |
 | 分发条件、版权署名 | 仓库根目录 [LICENSE](../LICENSE) |
 | 桌面版本号与资源 | [Tauri 打包配置](../src-tauri/tauri.conf.json)，构建时核对 npm 和 Cargo 清单 |
 | 运行中的会话、席位、裁决、任务 | Go 维护的 SQLite 快照。“方案”索引 AI 写入的设计文档，正文以所列工作树或合入目录里的文件为准 |
@@ -24,6 +24,7 @@
 | [engine/main.go](../engine/main.go)、[meeting.go](../engine/meeting.go)、[documents.go](../engine/documents.go) | 状态持久化、工作区切换、议事、文档索引与读取 |
 | [engine/worktree.go](../engine/worktree.go)、[sandbox_tools.go](../engine/sandbox_tools.go) | 工作树、容器测试、角色可调用的工具 |
 | [adapter/bridge.mjs](../adapter/bridge.mjs) | 模型网关、流式回复、工具协议和离线演练 |
+| [engine/proxy.go](../engine/proxy.go) | 本机反代的启停、临时令牌、接口和转发 |
 | [src-tauri/src](../src-tauri/src)、src-tauri/capabilities、src-tauri/icons | Windows 壳、原生目录选择、独立网页视图、权限与图标 |
 | [tests](../tests)、[tests/desktop](../tests/desktop)、engine/*_test.go | 适配器、桌面和引擎回归 |
 | [build.ps1](../build.ps1)、vite.config.mjs、package.json、go.mod、src-tauri/Cargo.toml | Windows 构建与依赖入口。相应锁文件随依赖更新 |
