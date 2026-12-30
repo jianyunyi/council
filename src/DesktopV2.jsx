@@ -40,7 +40,7 @@ const actions = {
   written: [null, "前往沙盒测试"],
   tested: ["inspect", "审查差异"],
   review: ["commit", "授权本地提交"],
-  committed: ["merge", "授权合入"],
+  committed: ["merge", "授权本地合入"],
   merged: [null, "已合入"],
 };
 const colors = [
@@ -156,6 +156,10 @@ export default function Desktop() {
   const [gateway, setGateway] = useState({ Base: "", Key: "" });
   const [roleDraft, setRoleDraft] = useState(emptyRole);
   const [roleIndex, setRoleIndex] = useState(-1);
+  const [skillPreview, setSkillPreview] = useState(null);
+  const [skillApproved, setSkillApproved] = useState(false);
+  const [githubApproval, setGitHubApproval] = useState(null);
+  const [githubVerified, setGitHubVerified] = useState(null);
   const [taskRole, setTaskRole] = useState(0);
   const [taskTitle, setTaskTitle] = useState("");
   const [selectedTask, setSelectedTask] = useState("");
@@ -385,12 +389,29 @@ export default function Desktop() {
 
   const saveRole = async (event) => {
     event.preventDefault();
+    const review = skillApproved && skillPreview?.Content === roleDraft.Skill ? skillPreview : null;
     const response = await call(
       "roles",
-      { Role: roleIndex, Member: roleDraft },
+      { Role: roleIndex, Member: roleDraft, SkillApproval: review?.Approval || "" },
       "保存角色",
     );
     if (response && !response.Error) setModal("");
+  };
+
+  const previewRoleSkill = async (fromFile) => {
+    setSkillPreview(null);
+    setSkillApproved(false);
+    try {
+      const Path = fromFile ? await invoke("pick_skill_file") : "";
+      if (fromFile && !Path) return;
+      const response = await call("skill-preview", { Role: roleIndex, Path, Member: roleDraft }, "读取 Skill 预览");
+      if (!response || response.Error) return;
+      const preview = JSON.parse(response.Preview);
+      setRoleDraft((draft) => ({ ...draft, Skill: preview.Content }));
+      setSkillPreview(preview);
+    } catch (cause) {
+      notifyError(cause?.message || String(cause));
+    }
   };
 
   const saveGateway = async (event) => {
@@ -443,6 +464,8 @@ export default function Desktop() {
   };
 
   const openRole = (index) => {
+    setSkillPreview(null);
+    setSkillApproved(false);
     setRoleIndex(index);
     setRoleDraft(
       index < 0
@@ -577,10 +600,17 @@ export default function Desktop() {
       action,
       label,
       audit: [
-        t.Dir,
-        t.Commit,
-        t.Tree,
-        ...localEvents.filter((e) => e.Detail === t.ID || e.Detail.startsWith(t.ID + " / ") ||
+        `任务 ${t.ID} · ${t.Name} · ${t.Model}`,
+        t.Decision && `议事裁决 SHA-256 ${t.Decision}`,
+        t.Dir && `工作树 ${t.Dir}`,
+        t.Commit && `提交 ${t.Commit}`,
+        t.Tree && `Git 树 ${t.Tree}`,
+        t.Provenance?.TestedEvent && `隔离测试 ${t.Test}\n输出摘要 ${t.Provenance.TestOutputDigest}`,
+        t.Provenance?.DiffDigest && `审查差异 SHA-256 ${t.Provenance.DiffDigest}`,
+        t.GitHub && `GitHub @${t.GitHub.Login} · ${t.GitHub.Repo} · ${t.Branch} → ${t.Target}${t.GitHub.Number ? ` · PR #${t.GitHub.Number}` : ""}`,
+        ...(t.Provenance?.Blocks || []).map((b) =>
+          `${b.File} ${b.Lines} · ${b.MatchesGeneration ? "与角色生成一致" : "测试快照中的变更"}\nSHA-256 ${b.Digest}`),
+        ...localEvents.filter((e) => e.Hash === t.Provenance?.DecisionEvent || e.Detail === t.ID || e.Detail.startsWith(t.ID + " / ") ||
           e.Detail === `${t.Name} / ${t.Branch}` || (t.Commit && e.Detail === t.Commit))
           .map((e) => `${minutes(e.At)} ${e.Action} · ${e.Detail}`),
       ]
@@ -596,6 +626,40 @@ export default function Desktop() {
   const safeActivePr = activePr ?? EMPTY_PULL_REQUEST;
   const connected = (workspace?.Providers ?? []).filter((p) => p.connected);
   const taskOwnerSeat = (t) => t.OwnerSeat ?? roles.findIndex((r) => r.Name === t.Name);
+  const githubTask = activePr?.source === "local"
+    ? tasks.find((t) => t.ID === activePr.id)
+    : tasks.find((t) => t.GitHub?.Number === activePr?.number &&
+      t.GitHub?.Repo?.toLowerCase() === activePr?.repo?.toLowerCase() && t.GitHub?.Number > 0);
+  const githubReceipt = githubTask?.GitHub;
+  const githubReview = githubTask && reviewItems.find((p) => p.id === githubTask.ID);
+  const githubTarget = githubReceipt
+    ? Object.fromEntries(["Repo", "Login", "Branch", "Base", "Head", "Number"].map((key) => [key, githubReceipt[key]]))
+    : { Repo: github.config.repo, Login: github.account?.login, Branch: githubTask?.Branch,
+      Base: githubTask?.Target, Head: githubTask?.Commit, Number: 0 };
+  const githubContextMatches = githubTarget.Repo?.toLowerCase() === github.config.repo?.toLowerCase() &&
+    githubTarget.Login?.toLowerCase() === github.account?.login?.toLowerCase() &&
+    Boolean(githubTarget.Repo && githubTarget.Login);
+  const githubOp = !githubReceipt ? "github-push" : !githubReceipt.Number ? "github-pr" :
+    !githubReceipt.MergeEvent ? "github-merge" : null;
+  const sourceComplete = githubTask?.Provenance && ["DecisionEvent", "CreatedEvent", "GeneratedEvent", "GeneratedDigest", "TestedEvent", "ReviewedEvent", "CommittedEvent"]
+    .every((key) => Boolean(githubTask.Provenance[key]));
+  const githubLabels = { "github-push": "授权推送", "github-pr": "授权创建 PR", "github-merge": "授权 GitHub 合并" };
+  const confirmedGitHub = async () => {
+    const { Op, ID, Target } = githubApproval;
+    const response = await call(Op, { ID, GitHub: Target }, githubLabels[Op]);
+    if (!response || response.Error) return;
+    setGitHubApproval(null);
+    setGitHubVerified(null);
+    setModal("");
+    void github.sync();
+  };
+  const verifyGitHub = async () => {
+    setGitHubVerified(null);
+    const response = await call("github-verify", { ID: githubTask.ID, GitHub: githubTarget }, "核验 PR 来源");
+    if (response && !response.Error) setGitHubVerified({
+      task: githubTask.ID, remoteHead: activePr?.headSha, text: response.Preview, at: new Date().toLocaleTimeString("zh-CN"),
+    });
+  };
   const agents = roles.map((r, i) => {
     const exact = connected.find((p) => p.defaultModel === r.Model || p.availableModels?.includes(r.Model));
     const provider = exact || connected.find((p) => !p.isCustom && p.modelKey.toLowerCase() === r.Name.toLowerCase());
@@ -771,7 +835,7 @@ export default function Desktop() {
       ? candidates.find((a) => a.id === String(directRole))
       : first
       ? candidates.find((a) => a.name.toLowerCase() === first.toLowerCase())
-      : candidates.find((a) => a.name === skill && roles[a.id].Skill) || candidates.find((a) => a.id === model);
+      : candidates.find((a) => a.name === skill && roles[a.id].SkillReview) || candidates.find((a) => a.id === model);
     if ((first || activeSession?.Direct) && !target) {
       notifyError("该角色未加入当前会话，或没有读取权限");
       quote(reply);
@@ -1113,7 +1177,7 @@ export default function Desktop() {
                     {w.MaxCalls === 0 ? "∞" : w.MaxCalls} ·{" "}
                     {!activeSession ? `0/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}` : activeSession.UsageKnown
                       ? `${activeSession.Tokens}/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`
-                      : `未知/${w.MaxTokens === 0 ? "∞" : w.MaxTokens}`} tokens
+                      : `总量未知（已记录 ${activeSession.Tokens}，上限 ${w.MaxTokens === 0 ? "∞" : w.MaxTokens}）`} tokens
                   </span>
                   <button onClick={() => setModal("audit")}>审计</button>
                   <button
@@ -1199,7 +1263,7 @@ export default function Desktop() {
                   fontSize={settings.fontSize}
                   agents={activeSession?.Seats?.length ? agents.filter((a) => activeSession.Seats.includes(Number(a.id))) : agents}
                   skills={participants
-                    .filter((a) => roles[a.id].Skill)
+                    .filter((a) => roles[a.id].SkillReview)
                     .map((a) => ({
                       command: "/" + a.name,
                       title: a.name,
@@ -1277,13 +1341,41 @@ export default function Desktop() {
                     actionLabel={activePr?.label}
                     theme={theme}
                     onApprovePr={() => {
-                      if (activePr?.source === "github") {
-                        notifyError("GitHub PR 的合并需要通过已授权的 gh 流程操作。");
-                        return;
-                      }
                       const selected = tasks.find((t) => t.ID === activePr?.id);
                       if (selected) act(selected);
                     }}
+                    provenancePanel={githubTask && ["committed", "merged"].includes(githubTask.Status) ? (
+                      <section className="p-4 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] space-y-2 [overflow-wrap:anywhere]">
+                        <h2 className="font-semibold text-sm">GitHub 交付与来源核验</h2>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {githubReceipt?.MergeEvent ? `GitHub 已记录合并 · ${githubReceipt.MergeSHA}` :
+                            githubReceipt?.Number ? `已关联 ${githubReceipt.Repo} #${githubReceipt.Number}` :
+                            githubReceipt?.PushEvent ? `分支已推送至 ${githubReceipt.Repo}` :
+                            "任务尚未推送到 GitHub。"}
+                        </p>
+                        {!sourceComplete && <p className="text-xs">此任务缺少完整来源记录。请新建任务并完成生成、测试、审查和提交。</p>}
+                        {activePr?.source === "github" && <details className="text-xs">
+                          <summary className="cursor-pointer">关联任务 · {githubTask.Name} · {githubTask.Model}</summary>
+                          <pre className="whitespace-pre-wrap break-all">{githubReview?.audit}</pre>
+                        </details>}
+                        {githubOp && !githubContextMatches && <p className="text-xs">请连接任务对应的 GitHub 仓库与账号。</p>}
+                        {githubOp && !roles[taskOwnerSeat(githubTask)]?.Share && <p className="text-xs">任务角色尚未获准向远端分享。</p>}
+                        {githubReceipt?.URL && <a className="text-xs underline" href={githubReceipt.URL} target="_blank" rel="noreferrer">在 GitHub 查看 PR</a>}
+                        <div className="flex flex-wrap gap-2">
+                          {githubOp && <button type="button" className="outline-button"
+                            disabled={busy || !githubContextMatches || !roles[taskOwnerSeat(githubTask)]?.Share || !sourceComplete}
+                            onClick={() => { setGitHubApproval({ Op: githubOp, ID: githubTask.ID, Target: githubTarget, Title: githubTask.Title }); setModal("github-approval"); }}>
+                            {githubLabels[githubOp]}
+                          </button>}
+                          {githubReceipt?.Number > 0 && <button type="button" className="outline-button"
+                            disabled={busy || !githubContextMatches} onClick={verifyGitHub}>核验 PR 来源</button>}
+                        </div>
+                        {githubVerified?.task === githubTask.ID && githubVerified.remoteHead === activePr?.headSha &&
+                          <p role="status" className="text-xs">{githubVerified.at} · {githubVerified.text}</p>}
+                      </section>
+                    ) : activePr?.source === "github" ? (
+                      <p className="text-xs text-[var(--text-secondary)]">当前议事没有与此 PR 关联的 Council 来源记录。</p>
+                    ) : null}
                     onApplyRecommendation={applyRecommendation}
                     onNavigateView={(v) => {
                       const currentAgentId = currentTask
@@ -1333,6 +1425,27 @@ export default function Desktop() {
           {view === "review" && <div className="hidden xl:block min-h-0 overflow-hidden shrink-0">{right}</div>}
           </div>
         </>
+      )}
+      {modal === "github-approval" && githubApproval && (
+        <Modal title={githubLabels[githubApproval.Op]} onClose={() => { if (!busy) setModal(""); }}>
+          <form className="dialog-form" onSubmit={(event) => { event.preventDefault(); void confirmedGitHub(); }}>
+            <p>{githubApproval.Title}</p>
+            <dl className="grid gap-1 text-xs [overflow-wrap:anywhere]">
+              <div>账号 <strong>{githubApproval.Target.Login}</strong></div>
+              <div>仓库 <strong>{githubApproval.Target.Repo}</strong></div>
+              <div>分支 <strong>{githubApproval.Target.Branch} → {githubApproval.Target.Base}</strong></div>
+              <div>提交 <code>{githubApproval.Target.Head}</code></div>
+              {githubApproval.Target.Number > 0 && <div>PR <strong>#{githubApproval.Target.Number}</strong></div>}
+            </dl>
+            <p>{githubApproval.Op === "github-push" ? "允许将经审查的提交及其 Git 对象推送到指定仓库。" :
+              githubApproval.Op === "github-pr" ? "允许发布任务标题和脱敏来源摘要并创建 PR。" :
+              "允许 GitHub 在仓库规则允许时创建合并提交。本地工作区保持不变。"}</p>
+            <div className="dialog-actions">
+              <button type="button" className="outline-button" disabled={busy} onClick={() => setModal("")}>取消</button>
+              <button className="approve-button" disabled={busy}>确认{githubLabels[githubApproval.Op]}</button>
+            </div>
+          </form>
+        </Modal>
       )}
       {drawer && (
         <div
@@ -1541,14 +1654,38 @@ export default function Desktop() {
             </label>
             <label>
               Skill
-              <input
+              <textarea
+                aria-label="Skill"
                 value={roleDraft.Skill}
-                onChange={(event) =>
-                  setRoleDraft({ ...roleDraft, Skill: event.target.value })
-                }
+                rows={4}
+                disabled={busy}
+                onChange={(event) => {
+                  setSkillPreview(null);
+                  setSkillApproved(false);
+                  setRoleDraft({ ...roleDraft, Skill: event.target.value });
+                }}
                 placeholder="可选的技能说明"
               />
             </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="outline-button" disabled={busy || !roleDraft.Skill?.trim()}
+                onClick={() => previewRoleSkill(false)}>审阅手写 Skill</button>
+              <button type="button" className="outline-button" disabled={busy}
+                onClick={() => previewRoleSkill(true)}>选择 SKILL.md</button>
+            </div>
+            {skillPreview ? (
+              <section className="space-y-2 [overflow-wrap:anywhere]" aria-label="Skill 审阅预览">
+                <p>来源 {skillPreview.Source}</p>
+                <p>SHA-256 <code>{skillPreview.Digest}</code></p>
+                <pre className="max-h-44 overflow-auto whitespace-pre-wrap text-xs select-text">{skillPreview.Content}</pre>
+                <label className="permission-toggle">
+                  <input type="checkbox" checked={skillApproved} onChange={(event) => setSkillApproved(event.target.checked)} />
+                  我已审阅来源与完整内容，允许此角色使用该 Skill
+                </label>
+              </section>
+            ) : roleDraft.Skill && roleDraft.Skill === roles[roleIndex]?.Skill ? (
+              <p>{roles[roleIndex]?.SkillReview ? `已审阅 · ${roles[roleIndex].SkillReview.Source}` : "此 Skill 尚未审阅，当前不会发送给模型。"}</p>
+            ) : null}
             <label>
               上下文范围
               <input
@@ -1592,7 +1729,8 @@ export default function Desktop() {
               >
                 取消
               </button>
-              <button className="approve-button" disabled={busy}>
+              <button className="approve-button" disabled={busy || (skillPreview && !skillApproved) ||
+                (Boolean(roleDraft.Skill) && roleDraft.Skill !== roles[roleIndex]?.Skill && !skillApproved)}>
                 保存角色
               </button>
             </div>
@@ -1745,7 +1883,7 @@ export default function Desktop() {
         agents={agents}
         pullRequests={allPullRequests}
         skills={roles
-          .filter((role) => role.Skill)
+          .filter((role) => role.SkillReview)
           .map((role) => ({
             command: `@${role.Name}`,
             title: role.Name,

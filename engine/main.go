@@ -20,6 +20,7 @@ import (
 type Role struct {
 	Name, Model, Duty, Skill, Scope string
 	Read, Write, Run, Commit, Share bool
+	SkillReview                     *SkillReview `json:",omitempty"`
 }
 type ToolTrace struct {
 	ID      string `json:"id,omitempty"`
@@ -48,13 +49,16 @@ type Session struct {
 	Messages                                  []Message
 	Step, Round, Calls, Tokens                int
 	Approved, UsageKnown                      bool
+	UsageTracked                              bool `json:",omitempty"`
 }
 type Task struct {
 	ID, Issue, Name, Model, Title, Dir, Branch, Base, Target, Diff, Commit, Status, Output, PR, Test, Tree, Decision string
 	Pushed                                                                                                           bool
 	Files                                                                                                            []string
 	DesignFiles                                                                                                      []string
-	OwnerSeat                                                                                                        *int `json:",omitempty"`
+	Provenance                                                                                                       *TaskProvenance `json:",omitempty"`
+	GitHub                                                                                                           *GitHubReceipt  `json:",omitempty"`
+	OwnerSeat                                                                                                        *int            `json:",omitempty"`
 }
 type Workspace struct {
 	Name, Path, Exclude            string
@@ -82,6 +86,13 @@ func (w *Workspace) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*w = Workspace(current)
+	for i := range w.Sessions {
+		s := &w.Sessions[i]
+		if !s.UsageTracked && s.Calls > 0 {
+			s.UsageKnown = false
+		}
+		s.UsageTracked = true
+	}
 	w.bindTaskOwners()
 	for i := range w.Providers {
 		p := &w.Providers[i]
@@ -180,7 +191,7 @@ func (w *Workspace) UnmarshalJSON(data []byte) error {
 		active.session.Calls = legacy.Calls
 		active.session.Tokens = legacy.Tokens
 		active.session.Approved = legacy.Approved
-		active.session.UsageKnown = legacy.Topic != ""
+		active.session.UsageKnown = legacy.Topic != "" && (legacy.Calls == 0 || legacy.Tokens > 0)
 	}
 	for _, issue := range order {
 		h := byID[issue]
@@ -188,6 +199,7 @@ func (w *Workspace) UnmarshalJSON(data []byte) error {
 			h.session.Topic = "历史议题 " + issue
 		}
 		if h.hasData && h.session.Topic != "" {
+			h.session.UsageTracked = true
 			w.Sessions = append(w.Sessions, h.session)
 		}
 	}
@@ -217,6 +229,8 @@ type State struct {
 	HasKey  bool
 }
 type App struct {
+	github       githubTransport
+	pendingSkill *skillPreview
 	State
 	db        *sql.DB
 	home, key string
@@ -245,6 +259,8 @@ type Request struct {
 	Op, Path, Text, ID, Base, Key        string
 	Role, MaxRounds, MaxCalls, MaxTokens int
 	Member                               Role
+	SkillApproval                        string
+	GitHub                               GitHubTarget
 }
 
 func id() string           { b := make([]byte, 6); rand.Read(b); return fmt.Sprintf("%x", b) }
@@ -298,7 +314,7 @@ func (a *App) w() *Workspace {
 	}
 	return a.Spaces[a.Current]
 }
-func (a *App) save(action, info string) {
+func (a *App) save(action, info string, record ...func(string)) {
 	tx, e := a.db.Begin()
 	must(e)
 	defer tx.Rollback()
@@ -316,6 +332,9 @@ func (a *App) save(action, info string) {
 		raw, _ := json.Marshal(v)
 		v.Hash = hash(string(raw))
 		w.Events = append(w.Events, v)
+		for _, update := range record {
+			update(v.Hash)
+		}
 		line, _ = json.Marshal(v)
 		_, e = tx.Exec("INSERT INTO audit(digest,event) VALUES(?,?)", v.Hash, line)
 		must(e)
@@ -445,7 +464,7 @@ func (a *App) handle(q Request) error {
 		return a.provider(q)
 	case "roles":
 		r := q.Member
-		if strings.TrimSpace(r.Name) == "" || r.Model == "" || strings.ContainsAny(r.Name, " @\r\n") || q.Role >= len(w.Roles) {
+		if strings.TrimSpace(r.Name) == "" || r.Model == "" || strings.ContainsAny(r.Name, " @\r\n") || q.Role < -1 || q.Role >= len(w.Roles) {
 			return errors.New("请检查名称和模型")
 		}
 		for i, x := range w.Roles {
@@ -454,13 +473,23 @@ func (a *App) handle(q Request) error {
 			}
 		}
 		w.bindTaskOwners()
+		if err := a.applySkillReview(q, &r); err != nil {
+			return err
+		}
 		if q.Role < 0 {
 			w.Roles = append(w.Roles, r)
 		} else {
 			w.Roles[q.Role] = r
 		}
+		if q.SkillApproval != "" {
+			a.save("用户审阅并安装 Skill", r.Name+" / "+r.SkillReview.Digest+" / "+hash(r.SkillReview.Source))
+		}
 		a.save("角色授权", r.Name+" / "+r.Model)
 		return nil
+	case "skill-preview":
+		return a.previewSkill(q)
+	case "github-push", "github-pr", "github-merge", "github-verify":
+		return a.githubTask(q)
 	case "settings":
 		if q.MaxCalls < 0 || q.MaxRounds < 0 || q.MaxTokens < 0 || (q.MaxTokens > 0 && q.MaxTokens < 128) {
 			return errors.New("预算无效（填 0 表示无限制，自定义 Token 上限须 ≥ 128）")
@@ -508,7 +537,7 @@ func (a *App) handle(q Request) error {
 			seen[index] = true
 		}
 		created := now()
-		session := Session{ID: id(), Topic: q.Text, Seats: append([]int(nil), q.Seats...), Round: 1, CreatedAt: created, UpdatedAt: created, UsageKnown: true}
+		session := Session{ID: id(), Topic: q.Text, Seats: append([]int(nil), q.Seats...), Round: 1, CreatedAt: created, UpdatedAt: created, UsageKnown: true, UsageTracked: true}
 		session.Messages = append(session.Messages, Message{Who: "我", Stage: "议题", Text: q.Text, At: created, Issue: session.ID})
 		w.Sessions = append(w.Sessions, session)
 		w.ActiveSessionID = session.ID

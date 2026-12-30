@@ -65,6 +65,18 @@ async fn pick_workspace_folder(window: tauri::WebviewWindow, title: String) -> R
 }
 
 #[tauri::command]
+async fn pick_skill_file(window: tauri::WebviewWindow) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        window.dialog().file().set_parent(&window).set_title("选择本地 SKILL.md")
+            .add_filter("Markdown", &["md"]).blocking_pick_file()
+            .map(|file| file.into_path().map_err(|err| err.to_string()))
+            .transpose()
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn engine_request(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || request_sync(app, request))
         .await
@@ -99,7 +111,7 @@ fn request_sync(app: tauri::AppHandle, request: Value) -> Result<Value, String> 
 fn main() {
     let commands: fn(tauri::ipc::Invoke) -> bool =
         tauri::generate_handler![
-            engine_request, pick_workspace_folder, browser::browser_view, browser::browser_user_control,
+            engine_request, pick_workspace_folder, pick_skill_file, browser::browser_view, browser::browser_user_control,
             github::github_account, github::github_login, github::github_pulls,
             github::github_pr_files, github::github_open_device,
         ];

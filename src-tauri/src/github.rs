@@ -109,7 +109,7 @@ pub async fn github_pulls(repo: String) -> Result<Value, String> {
     let (owner, name) = split_repo(&repo)?;
     let snapshot = api(&[
         "graphql", "-f",
-        "query=query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){nameWithOwner pullRequests(first:8,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body state isDraft url updatedAt mergedAt author{login} headRefName headRefOid baseRefName additions deletions changedFiles commits(last:1){nodes{commit{statusCheckRollup{contexts(first:30){nodes{... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}}}}}}",
+        "query=query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){nameWithOwner pullRequests(first:8,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body state isDraft url updatedAt mergedAt author{login} headRefName headRefOid baseRefName additions deletions changedFiles commits(last:1){nodes{commit{statusCheckRollup{contexts(first:30){totalCount pageInfo{hasNextPage} nodes{... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}}}}}}",
         "-f", &format!("owner={owner}"), "-f", &format!("name={name}"),
         "--jq", ".data | {login:.viewer.login,repo:.repository.nameWithOwner,pulls:.repository.pullRequests.nodes}",
     ]).await;

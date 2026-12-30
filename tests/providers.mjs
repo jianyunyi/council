@@ -263,3 +263,26 @@ test('plain HTTP errors and error messages with numeric codes remain readable', 
   await assert.rejects(run('/plain'), /HTTP 429.*Please retry in 15 seconds/);
   await assert.rejects(run('/code'), /^Error: 网关返回错误：401 · Model access denied$/);
 });
+
+test('missing, partial and invalid usage stay unknown while explicit zero is preserved', async (t) => {
+  const samples = [
+    ['gpt', { choices: [{ message: { content: 'ok' } }] }, null],
+    ['gpt', { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 7 } }, null],
+    ['gpt', { choices: [{ message: { content: 'ok' } }], usage: { total_tokens: -1 } }, null],
+    ['gpt', { choices: [{ message: { content: 'ok' } }], usage: { total_tokens: 0 } }, 0],
+    ['claude', { content: [{ type: 'text', text: 'ok' }], usage: { output_tokens: 4 } }, null],
+    ['claude', { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 0, output_tokens: 0 } }, 0],
+    ['ollama', { message: { content: 'ok' }, done: true, eval_count: 6 }, null],
+    ['ollama', { message: { content: 'ok' }, done: true, eval_count: 0, prompt_eval_count: 0 }, 0],
+  ];
+  let fixture;
+  const { run } = await gateway(t, (res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(fixture));
+  });
+  for (const [Provider, body, expected] of samples) {
+    fixture = body;
+    const events = await run('/v1', { Provider });
+    assert.equal(events.at(-1).Usage, expected);
+  }
+});

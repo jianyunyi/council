@@ -92,7 +92,7 @@ interface GhPull {
   deletions: number;
   changedFiles: number;
   commits: { nodes: { commit: { statusCheckRollup: {
-    contexts: { nodes: (GhCheckRun | { state: string })[] };
+    contexts: { totalCount: number; pageInfo: { hasNextPage: boolean }; nodes: (GhCheckRun | { state: string })[] };
   } | null } }[] };
 }
 
@@ -110,7 +110,9 @@ interface GhCheckRun {
 
 function buildProgressFromGitHub(
   detail: GhPull,
-  checkRuns: GhCheckRun[]
+  checkRuns: GhCheckRun[],
+  reportedTotal: number | undefined,
+  complete: boolean,
 ): PullRequestProgress {
   const merged = Boolean(detail.mergedAt);
   const total = checkRuns.length;
@@ -166,15 +168,15 @@ function buildProgressFromGitHub(
     countLabel = '运行中';
     countValue = running;
     countUnit = '项';
-  } else if (total > 0 && passed === total) {
+  } else if (total > 0 && passed === total && complete) {
     routeProgress = 92;
-    statusText = '全部检查通过 · 待合并';
+    statusText = '已报告的检查通过 · 等待评审或合并';
     statusTone = 'success';
     stage3Note = 'Ready';
     countValue = 92;
   } else {
     routeProgress = 50;
-    statusText = '等待评审';
+    statusText = total > 0 ? '等待评审与检查结果' : '暂无 GitHub 检查结果';
     statusTone = 'running';
     stage3Note = 'Review';
     countValue = 50;
@@ -184,7 +186,9 @@ function buildProgressFromGitHub(
     stage1Label: 'Build',
     stage1Note: `${detail.changedFiles ?? 0} files`,
     stage2Label: 'Checks',
-    stage2Note: total > 0 ? `${passed} of ${total} passed` : 'No CI runs',
+    stage2Note: total > 0
+      ? `${passed}/${total} 条预览通过${complete ? '' : ` · 总条数 ${reportedTotal ?? '未知'}`}`
+      : '暂无检查数据',
     stage3Label: 'Merge',
     stage3Note,
     statusText,
@@ -203,7 +207,8 @@ export async function fetchGitHubPullRequests(repo: string, login: string) {
   const snapshot = await invoke<{ login: string; repo: string; pulls: GhPull[] } | null>('github_pulls', { repo });
   if (!snapshot || snapshot.login !== login) return null;
   return snapshot.pulls.map((pr): PullRequestItem => {
-    const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+    const rollup = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
+    const contexts = rollup?.nodes ?? [];
     const checks = contexts.map((check): GhCheckRun => {
       if (!('state' in check)) return {
         status: check.status.toLowerCase() === 'completed' ? 'completed' : 'in_progress',
@@ -215,7 +220,8 @@ export async function fetchGitHubPullRequests(repo: string, login: string) {
         conclusion: state === 'error' ? 'failure' : state,
       };
     });
-    const progress = buildProgressFromGitHub(pr, checks);
+    const complete = rollup?.pageInfo?.hasNextPage === false && rollup?.totalCount === contexts.length;
+    const progress = buildProgressFromGitHub(pr, checks, rollup?.totalCount, complete);
     return {
       id: `gh-${snapshot.repo}-${pr.number}`,
       number: pr.number,

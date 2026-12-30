@@ -248,9 +248,9 @@ async function* packets(response) {
 async function readReply(response, dialect, send, secret) {
   let text = '',
     finished = false,
-    total = 0,
-    input = 0,
-    output = 0;
+    total = null,
+    input = null,
+    output = null;
   const toolCalls = new Map();
   const content = [];
   function tool(index, value) {
@@ -260,17 +260,19 @@ async function readReply(response, dialect, send, secret) {
     if (value.arguments != null) previous.arguments += value.arguments;
     toolCalls.set(index, previous);
   }
-  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+  const sum = (...values) => values.includes(null) ? null : count(values.reduce((a, b) => a + b, 0));
   function chunk(event) {
     checkUpstreamError(event, secret);
     const usage = event.usage ?? event.message?.usage;
     let delta;
     if (dialect === 'anthropic') {
       if (usage?.input_tokens != null)
-        input =
-          count(usage.input_tokens) +
-          count(usage.cache_creation_input_tokens) +
-          count(usage.cache_read_input_tokens);
+        input = sum(
+          count(usage.input_tokens),
+          count(usage.cache_creation_input_tokens ?? 0),
+          count(usage.cache_read_input_tokens ?? 0)
+        );
       if (usage?.output_tokens != null) output = count(usage.output_tokens);
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta')
         delta = event.delta.text;
@@ -299,16 +301,17 @@ async function readReply(response, dialect, send, secret) {
         tool(index, { name: call.function?.name, arguments: JSON.stringify(call.function?.arguments ?? {}) });
       if (event.done) {
         finished = true;
-        total = count(event.prompt_eval_count) + count(event.eval_count);
+        total = sum(count(event.prompt_eval_count), count(event.eval_count));
       }
     } else {
       const choice = event.choices?.[0];
       delta = choice?.delta?.content ?? choice?.message?.content;
       for (const [index, call] of (choice?.delta?.tool_calls ?? choice?.message?.tool_calls ?? []).entries())
         tool(call.index ?? index, { id: call.id, name: call.function?.name, arguments: call.function?.arguments });
-      if (usage)
-        total =
-          count(usage.total_tokens) || count(usage.prompt_tokens) + count(usage.completion_tokens);
+      if (usage) {
+        const reported = count(usage.total_tokens) ?? sum(count(usage.prompt_tokens), count(usage.completion_tokens));
+        if (reported !== null) total = reported;
+      }
       if (choice?.finish_reason) finished = true;
     }
     if (typeof delta === 'string' && delta) {
@@ -355,7 +358,7 @@ async function readReply(response, dialect, send, secret) {
   if ((!text.trim() && !toolCalls.size) || !finished) throw Error('响应为空或中途断开');
   if (text) content.push({ type: "text", text });
   const calls = [...toolCalls.values()].map((call, index) => ({ ...call, id: call.id || `sandbox-${index}`, arguments: call.arguments || "{}" }));
-  return { text, calls, content, usage: total || input + output };
+  return { text, calls, content, usage: dialect === 'anthropic' ? sum(input, output) : total };
 }
 
 function summarizeToolCall(name, args = {}, result) {
@@ -489,7 +492,7 @@ export async function respond(q, send = emit, executeTool) {
       send({ Delta: part });
       await new Promise((r) => setTimeout(r, 15));
     }
-    return send({ Done: true, Text: s, Usage: Buffer.byteLength(s) });
+    return send({ Done: true, Text: s, Usage: 0 });
   }
   const models = Stage === 'models';
   const { url, dialect } = endpoint(Base, Provider, models);
@@ -524,6 +527,7 @@ export async function respond(q, send = emit, executeTool) {
     try {
       const body = models ? null : chatBody(q, dialect);
       let usage = 0;
+      let usageKnown = true;
       let finalText = "";
       const rounds = q.Tools ? Math.max(1, Math.min(8, (q.RoundLimit ?? 1) - (attempt - 1))) : 1;
       for (let round = 0; round < rounds; round++) {
@@ -553,10 +557,11 @@ export async function respond(q, send = emit, executeTool) {
           return send({ Done: true, Text: JSON.stringify(modelIds(payload)) });
         }
         const reply = await readReply(response, dialect, forward, Key);
-        usage += reply.usage;
+        usageKnown &&= reply.usage !== null;
+        usage += reply.usage ?? 0;
         finalText += reply.text;
         if (q.Tools) forward({ ToolRound: true, Usage: reply.usage });
-        if (!reply.calls.length) return send({ Done: true, Text: finalText, Usage: usage });
+        if (!reply.calls.length) return send({ Done: true, Text: finalText, Usage: usageKnown ? usage : null });
         if (!q.Tools || !executeTool) throw Error("模型请求了当前不可用的工具");
         if (round + 1 >= rounds) throw Error("已达到模型工具调用请求上限");
         if (usage >= q.Limit) throw Error("已达到议事 token 预算上限");
