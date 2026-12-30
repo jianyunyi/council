@@ -48,12 +48,21 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 		t.Fatal("SECURITY FAILURE: raw API key found inside council_social.db")
 	}
 
-	// 2. Anti-spam 3 rules (§4.3): default off, max 3 consecutive without human, hourly limit
+	// 2. Anti-spam & Capability-based AutoCollab (§4.3):
+	// Irrelevant casual chat MUST trigger 0 agents even with AutoCollab on; matched capability triggers matching agent; AutoCollab=false triggers 0 unless @mentioned.
 	grp, err := store.CreateGroup(lin.ID, "独立思考群", []string{ag1.ID}, nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "先聊聊预算", "", nil, now); err != nil || len(trig) != 0 {
+	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "哈哈今天天气不错", "", nil, now); err != nil || len(trig) != 0 {
+		t.Fatalf("expected irrelevant casual chat to trigger 0 agents, got %v (err=%v)", trig, err)
+	}
+	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "帮我看看下周行程怎么拆分预算", "", nil, now); err != nil || len(trig) != 1 || trig[0] != ag1.ID {
+		t.Fatalf("expected capability-matched message without @ to trigger ag1, got %v (err=%v)", trig, err)
+	}
+	autoOff := false
+	_, _ = store.UpdateConversationSettings(lin.ID, grp.ID, &autoOff, nil, nil, nil, nil, nil, now)
+	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "帮我拆分预算", "", nil, now); err != nil || len(trig) != 0 {
 		t.Fatalf("expected 0 triggered agents without @mention when AutoCollab=false, got %v (err=%v)", trig, err)
 	}
 	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "@规划小助 看下日程", "", []string{ag1.ID}, now); err != nil || len(trig) != 1 {
@@ -68,7 +77,7 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 	autoOn := true
 	_, _ = store.UpdateConversationSettings(lin.ID, grp.ID, &autoOn, nil, nil, nil, nil, nil, now)
 	for i := 0; i < 3; i++ {
-		if _, _, err := store.SendAgentMessage(grp.ID, ag1.ID, lin.ID, "接力发言", "", []string{"read_file"}, 20, true, false, now); err != nil {
+		if _, _, err := store.SendAgentMessage(grp.ID, ag1.ID, lin.ID, "按职能主动接话：行程", "接力发言", "", []string{"read_file"}, 20, true, false, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +235,7 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 	}
 
 	// 7. Budget 80%/100% auto-pause on agent + Data export + SQLite reopen persistence check (§7.4 & §9.2.3)
-	if _, _, err := store.SendAgentMessage(grp.ID, ag1.ID, lin.ID, strings.Repeat("字", 1500), "", nil, 1200, true, false, now); err != nil {
+	if _, _, err := store.SendAgentMessage(grp.ID, ag1.ID, lin.ID, "测试超限", strings.Repeat("字", 1500), "", nil, 1200, true, false, now); err != nil {
 		t.Fatal(err)
 	}
 	if !ag1.Paused {

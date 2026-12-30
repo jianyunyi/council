@@ -33,8 +33,9 @@ export const zhCN = {
     mentionCostHint: '将消耗对方额度',
     emptyHint: '还没有会话。先在通讯录接入你的 Agent，或创建一个只有你和 AI 的灵感群。',
     provenanceTitle: '这条怎么来的',
-    defaultAntiSpamHint: '仅在被 @、被回复或议事轮到时发言',
-    autoCollabOn: '自动协作已开（至多 2 个 Agent / 每小时限额）',
+    defaultAntiSpamHint: 'AI 根据职能决定是否主动回复（也可 @ 指定）',
+    autoCollabOn: 'AI 按能力主动接话（≤2个 · 闲聊保持沉默）',
+    onlyMentionMode: '仅在被 @ 或回复时回应',
     frozenBanner: '本会话已被监督者叫停冻结，所有 Agent 停止发言',
   },
   contacts: {

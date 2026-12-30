@@ -81,6 +81,7 @@ export interface MessageMeta {
   approval_state?: string;
   triggered_by?: string;
   triggered_by_name?: string;
+  trigger_reason?: string;
   engine?: string;
   model_label?: string;
   owner_name?: string;

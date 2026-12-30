@@ -54,7 +54,7 @@ func (s *Store) SeedDemoScenario(now time.Time) error {
 			_ = s.ResolveApproval(chen.ID, req.ID, true, "", now.Add(-85*time.Minute))
 		}
 		_, _, _ = s.SendHumanMessage(grp.ID, lin.ID, "带爸妈去京都三天不想太赶，@行程Bot 帮排个少爬坡的顺序？", "", []string{agTrip.ID}, now.Add(-40*time.Minute))
-		_, _, _ = s.SendAgentMessage(grp.ID, agTrip.ID, lin.ID, "Day1 上午直接打车到清水寺高处往下逛，省掉一半上坡；Day2 去岚山坐游船和小火车；Day3 伏见稻荷平缓段拍照就好。", "", nil, 840, false, false, now.Add(-39*time.Minute))
+		_, _, _ = s.SendAgentMessage(grp.ID, agTrip.ID, lin.ID, "被 @ 提及", "Day1 上午直接打车到清水寺高处往下逛，省掉一半上坡；Day2 去岚山坐游船和小火车；Day3 伏见稻荷平缓段拍照就好。", "", nil, 840, false, false, now.Add(-39*time.Minute))
 		_, _, _ = s.SendHumanMessage(grp.ID, chen.ID, "下坡走法不错，但我妈膝盖不好，开个议事把包车预算一起拍定？", "", nil, now.Add(-35*time.Minute))
 
 		// Open an active Council session ready in proposing/deciding
@@ -82,8 +82,8 @@ func (s *Store) SeedDemoScenario(now time.Time) error {
 	// Supervised Agent-Agent DM
 	aa, _, _ := s.StartAgentAgentDM(lin.ID, agPlan.ID, agTrip.ID, true, now.Add(-25*time.Minute))
 	if aa != nil {
-		_, _, _ = s.SendAgentMessage(aa.ID, agPlan.ID, lin.ID, "按 10:00 到京都站算接车，第一天只去清水寺和高台寺？", "", nil, 140, false, false, now.Add(-24*time.Minute))
-		_, _, _ = s.SendAgentMessage(aa.ID, agTrip.ID, lin.ID, "收到，正在核对京都站八条口无障碍上下车点。", "", nil, 130, false, false, now.Add(-23*time.Minute))
+		_, _, _ = s.SendAgentMessage(aa.ID, agPlan.ID, lin.ID, "主人发起对话", "按 10:00 到京都站算接车，第一天只去清水寺和高台寺？", "", nil, 140, false, false, now.Add(-24*time.Minute))
+		_, _, _ = s.SendAgentMessage(aa.ID, agTrip.ID, lin.ID, "对方响应对话", "收到，正在核对京都站八条口无障碍上下车点。", "", nil, 130, false, false, now.Add(-23*time.Minute))
 	}
 
 	// Moments + Pending Agent Moment approval in Supervision Console

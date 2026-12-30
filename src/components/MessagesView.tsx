@@ -320,6 +320,26 @@ export const MessagesView: React.FC<Props> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {activeConv.type === 'group' && activeConv.owner_human_id === curHuman?.id && (
+                  <button
+                    type="button"
+                    onClick={async () =>
+                      onStateChange(
+                        await api.updateConversationSettings({
+                          conversation_id: activeConv.id,
+                          agent_auto_reply: !activeConv.settings.agent_auto_reply,
+                        })
+                      )
+                    }
+                    className={`h-[30px] px-3 rounded-full text-[11.5px] font-semibold cursor-pointer ${
+                      activeConv.settings.agent_auto_reply
+                        ? 'bg-[var(--green-soft)] text-[var(--green)]'
+                        : 'bg-[var(--fill-1)] text-[var(--muted)]'
+                    }`}
+                  >
+                    {activeConv.settings.agent_auto_reply ? '按能力主动接话' : '仅 @ 回复'}
+                  </button>
+                )}
                 {activeConv.settings.council_enabled && activeConv.type !== 'dm_agent_agent' && (
                   <button
                     type="button"
@@ -469,6 +489,7 @@ export const MessagesView: React.FC<Props> = ({
                           </div>
                           <div>审批状态：{msg.meta.approval_state || 'important'}</div>
                           <div>触发来源：{msg.meta.triggered_by_name || '系统 / 成员 @'}</div>
+                          {msg.meta.trigger_reason && <div>触发判断：{msg.meta.trigger_reason}</div>}
                           {msg.meta.blocked_tools && msg.meta.blocked_tools.length > 0 && (
                             <div className="text-[var(--amber)]">
                               已拦截工具：{msg.meta.blocked_tools.join(', ')}（跨人或 talk_only 保护）
@@ -626,7 +647,7 @@ export const MessagesView: React.FC<Props> = ({
                     <input
                       value={draft}
                       onChange={(e) => handleInputChange(e.target.value)}
-                      placeholder="像普通聊天一样输入，@谁就由谁回答（AI 之间也会按职能互相 @ 协作）…"
+                      placeholder="像普通聊天一样发消息：不 @ 时匹配的 AI 会按能力主动接话，闲聊保持沉默…"
                       className="flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--muted)]"
                     />
                     <button

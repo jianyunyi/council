@@ -134,6 +134,7 @@ type MessageMeta struct {
 	ApprovalState   string   `json:"approval_state,omitempty"`
 	TriggeredBy     string   `json:"triggered_by,omitempty"`
 	TriggeredByName string   `json:"triggered_by_name,omitempty"`
+	TriggerReason   string   `json:"trigger_reason,omitempty"`
 	Engine          string   `json:"engine,omitempty"`
 	ModelLabel      string   `json:"model_label,omitempty"`
 	OwnerName       string   `json:"owner_name,omitempty"`

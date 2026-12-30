@@ -511,15 +511,25 @@ func (srv *Server) routes() http.Handler {
 		type queueItem struct {
 			agentID       string
 			triggeredByID string
+			reason        string
 			prompt        string
 			replyToMsgID  string
 			depth         int
 		}
 		var queue []queueItem
 		for _, agID := range triggered {
+			reason := "被 @ 或回复召唤"
+			if !strings.Contains(strings.ToLower(body.Body), "@") {
+				if matched := srv.store.MatchReasonForAgent(body.ConversationID, agID, body.Body); matched != "" {
+					reason = "按职能「" + matched + "」主动接话"
+				} else {
+					reason = "单聊自动响应"
+				}
+			}
 			queue = append(queue, queueItem{
 				agentID:       agID,
 				triggeredByID: body.SenderHumanID,
+				reason:        reason,
 				prompt:        body.Body,
 				replyToMsgID:  msg.ID,
 				depth:         0,
@@ -533,10 +543,10 @@ func (srv *Server) routes() http.Handler {
 			}
 			visited[item.agentID] = true
 			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, item.agentID, item.prompt, localKey, item.depth)
-			if strings.TrimSpace(reply) == "" {
+			if strings.TrimSpace(reply) == "" || strings.HasPrefix(strings.TrimSpace(reply), "[SKIP]") {
 				continue
 			}
-			sentMsg, _, sendErr := srv.store.SendAgentMessage(body.ConversationID, item.agentID, item.triggeredByID, reply, item.replyToMsgID, nil, tok, est, false, time.Now().UTC())
+			sentMsg, _, sendErr := srv.store.SendAgentMessage(body.ConversationID, item.agentID, item.triggeredByID, item.reason, reply, item.replyToMsgID, nil, tok, est, false, time.Now().UTC())
 			if sendErr != nil || sentMsg == nil {
 				continue
 			}
@@ -548,6 +558,7 @@ func (srv *Server) routes() http.Handler {
 						queue = append(queue, queueItem{
 							agentID:       targetID,
 							triggeredByID: item.agentID,
+							reason:        "AI 伙伴按职能 @ 转交",
 							prompt:        reply,
 							replyToMsgID:  sentMsg.ID,
 							depth:         item.depth + 1,

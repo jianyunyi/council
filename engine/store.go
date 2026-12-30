@@ -811,7 +811,7 @@ func (s *Store) CreateGroup(ownerHumanID, title string, initialAgentIDs []string
 		OwnerHumanID: ownerHumanID,
 		Members:      members,
 		Settings: ConversationSettings{
-			AutoCollab:        false, // Strictly OFF by default (§4.3)
+			AutoCollab:        true, // Capability-matched participation ON; unmatched AI stays silent (§4.3 adjusted per PO)
 			CouncilEnabled:    true,
 			MaxAgentsPerOwner: 5,
 			HourlyAgentLimit:  60,
@@ -826,7 +826,7 @@ func (s *Store) CreateGroup(ownerHumanID, title string, initialAgentIDs []string
 		SenderID:       "system",
 		SenderLabel:    "系统消息",
 		Kind:           "system",
-		Body:           fmt.Sprintf("群聊「%s」已建立 · 默认仅在 @ 或回复时触发 Agent", conv.Title),
+		Body:           fmt.Sprintf("群聊「%s」已建立 · AI 将根据各自职能判断是否主动接话，也可随时 @ 指定", conv.Title),
 		CreatedAt:      now,
 	})
 	s.appendAuditLocked(conv.ID, ownerHumanID, "create_group", conv.Title, now)
@@ -1036,10 +1036,10 @@ func (s *Store) UpdateConversationSettings(
 func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []string, replyToAgentID string, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.determineTriggeredLocked(convID, mentionedAgentIDs, replyToAgentID, now)
+	return s.determineTriggeredLocked(convID, mentionedAgentIDs, replyToAgentID, "", now)
 }
 
-func (s *Store) determineTriggeredLocked(convID string, mentionedAgentIDs []string, replyToAgentID string, now time.Time) []string {
+func (s *Store) determineTriggeredLocked(convID string, mentionedAgentIDs []string, replyToAgentID string, messageBody string, now time.Time) []string {
 	conv := s.Conversations[convID]
 	if conv == nil || conv.Frozen {
 		return nil
@@ -1095,23 +1095,125 @@ func (s *Store) determineTriggeredLocked(convID string, mentionedAgentIDs []stri
 	if replyToAgentID != "" {
 		addCandidate(replyToAgentID, true)
 	}
-	// In direct 1-on-1 DM with an agent, human messages naturally address that agent;
-	// in groups, AutoCollab MUST be off by default (§4.3).
+	// Direct 1-on-1 DM with an agent naturally addresses that agent;
+	// in groups when AutoCollab is on, dispatch ONLY agents whose capabilities match the message (<= 2).
 	if len(triggered) == 0 && conv.Type == ConvDMAgent {
 		for id := range memberAgents {
 			addCandidate(id, true)
 		}
 	} else if len(triggered) == 0 && conv.Settings.AutoCollab {
-		for _, m := range conv.Members {
-			if m.MemberType == "agent" {
-				addCandidate(m.MemberID, false)
-				if len(triggered) >= 2 {
-					break
-				}
+		for _, match := range s.matchAgentsByCapabilityLocked(conv, messageBody) {
+			addCandidate(match.agentID, false)
+			if len(triggered) >= 2 {
+				break
 			}
 		}
 	}
 	return triggered
+}
+
+type capabilityMatch struct {
+	agentID    string
+	score      int
+	matchedTag string
+}
+
+func (s *Store) matchAgentsByCapabilityLocked(conv *Conversation, body string) []capabilityMatch {
+	text := strings.TrimSpace(body)
+	if text == "" || len([]rune(text)) < 4 {
+		return nil
+	}
+	lower := strings.ToLower(text)
+	// Ignore pure casual acknowledgements / small talk
+	casual := []string{"哈哈", "好的", "收到", "谢谢", "嗯嗯", "晚上好", "早上好", "早安", "晚安"}
+	for _, c := range casual {
+		if lower == c || lower == c+"！" || lower == c+"。" {
+			return nil
+		}
+	}
+
+	keywordGroups := []struct {
+		promptKeys []string
+		tagKeys    []string
+	}{
+		{[]string{"车", "路线", "交通", "接驳", "无障碍", "怎么走", "酒店", "行程", "出行", "景区", "地图"}, []string{"交通", "接驳", "无障碍", "路线", "行程"}},
+		{[]string{"预算", "钱", "费用", "报价", "花多少", "省钱", "经费", "账"}, []string{"预算", "核算", "费用"}},
+		{[]string{"文案", "总结", "纪要", "写", "整理", "草稿", "朋友圈", "记录", "润色"}, []string{"文案", "纪要", "整理", "写作", "记录"}},
+		{[]string{"规划", "计划", "安排", "拆解", "步骤", "方案", "建议"}, []string{"规划", "拆解", "方案", "行程"}},
+	}
+
+	var matches []capabilityMatch
+	for _, m := range conv.Members {
+		if m.MemberType != "agent" {
+			continue
+		}
+		ag := s.Agents[m.MemberID]
+		if ag == nil || ag.Paused || ag.Budget.Status().Paused || ag.Presence == PresenceOffline {
+			continue
+		}
+		bestScore := 0
+		bestTag := ""
+		for _, tag := range ag.CapabilityTags {
+			if tag == "" {
+				continue
+			}
+			if strings.Contains(lower, strings.ToLower(tag)) {
+				bestScore += 4
+				if bestTag == "" {
+					bestTag = tag
+				}
+			}
+		}
+		for _, grp := range keywordGroups {
+			promptHit := false
+			for _, pk := range grp.promptKeys {
+				if strings.Contains(lower, pk) {
+					promptHit = true
+					break
+				}
+			}
+			if !promptHit {
+				continue
+			}
+			for _, tag := range ag.CapabilityTags {
+				for _, tk := range grp.tagKeys {
+					if strings.Contains(strings.ToLower(tag), tk) {
+						bestScore += 2
+						if bestTag == "" {
+							bestTag = tag
+						}
+					}
+				}
+			}
+		}
+		if bestScore > 0 {
+			matches = append(matches, capabilityMatch{agentID: ag.ID, score: bestScore, matchedTag: bestTag})
+		}
+	}
+	// Simple sort descending by score
+	for i := 0; i < len(matches); i++ {
+		for j := i + 1; j < len(matches); j++ {
+			if matches[j].score > matches[i].score {
+				matches[i], matches[j] = matches[j], matches[i]
+			}
+		}
+	}
+	return matches
+}
+
+func (s *Store) MatchReasonForAgent(convID, agentID, body string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	if conv == nil {
+		return ""
+	}
+	for _, m := range s.matchAgentsByCapabilityLocked(conv, body) {
+		if m.agentID == agentID {
+			return m.matchedTag
+		}
+	}
+	return ""
 }
 
 func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, mentionIDs []string, now time.Time) (*Message, []string, error) {
@@ -1199,13 +1301,13 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 			}
 		}
 	}
-	triggered := s.determineTriggeredLocked(convID, filteredMentions, replyToAgentID, now)
+	triggered := s.determineTriggeredLocked(convID, filteredMentions, replyToAgentID, body, now)
 	_ = s.persistLocked(now)
 	return &msg, triggered, nil
 }
 
 func (s *Store) SendAgentMessage(
-	convID, agentID, triggeredByHumanID, body, replyToID string,
+	convID, agentID, triggeredByHumanID, triggerReason, body, replyToID string,
 	toolCalls []string,
 	tokenCost int,
 	tokenEstimated bool,
@@ -1275,6 +1377,7 @@ func (s *Store) SendAgentMessage(
 			ApprovalState:   string(ag.ApprovalMode),
 			TriggeredBy:     triggeredByHumanID,
 			TriggeredByName: trigName,
+			TriggerReason:   triggerReason,
 			Engine:          ag.Engine,
 			ModelLabel:      ag.ModelLabel,
 			OwnerName:       ag.OwnerDisplayName,
@@ -1395,7 +1498,7 @@ func (s *Store) DetermineHandoffTargets(convID, fromAgentID, body string, now ti
 		return nil
 	}
 	// Check hourly cap, frozen state, paused/offline, and consecutive cap via determineTriggeredLocked
-	return s.determineTriggeredLocked(convID, eligible, "", now)
+	return s.determineTriggeredLocked(convID, eligible, "", body, now)
 }
 
 // Agent-Agent DM & Supervision (§2.4 & §4.4)
