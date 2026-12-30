@@ -82,6 +82,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
     const approvedCount = sharedSessions.filter((s) => s.Approved).length;
     const totalCalls = sessions.reduce((sum, s) => sum + (s.Calls || 0), 0);
     const totalTokens = sessions.reduce((sum, s) => sum + (s.Tokens || 0), 0);
+    const usageKnown = sessions.every((s) => s.UsageKnown === true);
     const totalMessages = sessions.reduce((sum, s) => sum + (s.Messages?.length || 0), 0);
     const failedMessages = sessions.reduce(
       (sum, s) => sum + (s.Messages?.filter((m) => m.Failed).length || 0),
@@ -120,6 +121,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
       approvedCount,
       totalCalls,
       totalTokens,
+      usageKnown,
       totalMessages,
       failedMessages,
       totalTasks: tasks.length,
@@ -144,13 +146,15 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
   }, [events, selectedAction]);
 
   const formatCap = (v: number) => (v === 0 ? '无限制' : String(v));
+  const usageText = summary.usageKnown ? `${summary.totalTokens} tokens` :
+    `Token 总量未知，已记录 ${summary.totalTokens}`;
 
   const handleCopySummary = () => {
     const lines = [
       `工作区总审计汇总 · ${workspaceName}`,
       `会话：总 ${summary.sharedCount + summary.directCount}（议事 ${summary.sharedCount}，已裁决 ${summary.approvedCount}，私聊 ${summary.directCount}）`,
       `消息：总 ${summary.totalMessages} 条（异常/失败 ${summary.failedMessages} 条）`,
-      `累计消耗：请求 ${summary.totalCalls} 次，Tokens ${summary.totalTokens}`,
+      `累计消耗：请求 ${summary.totalCalls} 次，${usageText}`,
       `单会话预算策略：请求=${formatCap(maxCalls)}，Tokens=${formatCap(maxTokens)}，轮次=${formatCap(maxRounds)}`,
       `任务交付：总 ${summary.totalTasks}（已合入 ${summary.mergedTasks}，已测试 ${summary.testedTasks}，已写入 ${summary.writtenTasks}），涉及文件 ${summary.touchedFilesCount} 个`,
       `工具调用审计：${summary.toolAuditCount} 次`,
@@ -225,7 +229,7 @@ export const AuditSummaryPanel: React.FC<AuditSummaryPanelProps> = ({
           <div className="rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] p-2.5">
             <div className="text-[10.5px] text-[var(--text-muted)]">累计调用与消耗</div>
             <div className="mt-1 text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-              {summary.totalCalls} 次 · {summary.totalTokens} tokens
+              {summary.totalCalls} 次 · {usageText}
             </div>
             <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
               单会话上限：{formatCap(maxCalls)} 次 / {formatCap(maxTokens)} tokens

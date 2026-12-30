@@ -73,6 +73,7 @@ func (a *App) work(q Request) (resultErr error) {
 			return errors.New("共享工作区须有初始 Git commit 才能建任务工作树")
 		}
 		base := strings.TrimSpace(head)
+		target, _ := run("git", "-C", w.Path, "symbolic-ref", "--quiet", "--short", "HEAD")
 		id := fmt.Sprintf("%s-%d", session.ID, len(w.Tasks)+1)
 		branch := "council/" + id
 		if !rid.MatchString(branch) {
@@ -86,9 +87,16 @@ func (a *App) work(q Request) (resultErr error) {
 			return fmt.Errorf("Git worktree 创建失败")
 		}
 		seat := q.Role
-		t := Task{OwnerSeat: &seat, ID: id, Issue: session.ID, Name: r.Name, Model: a.route(r).role.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Status: "isolated", Decision: hash(session.Decision)}
+		t := Task{ID: id, Issue: session.ID, Name: r.Name, Model: a.route(r).role.Model, Title: q.Text, Dir: dir, Branch: branch, Base: base, Target: strings.TrimSpace(target), Status: "isolated", Decision: hash(session.Decision), OwnerSeat: &seat, Provenance: &TaskProvenance{}}
+		for i := len(w.Events) - 1; i >= 0; i-- {
+			event := w.Events[i]
+			if event.Issue == t.Issue && event.Action == "用户裁决通过" && event.Detail == t.Decision {
+				t.Provenance.DecisionEvent = event.Hash
+				break
+			}
+		}
 		w.Tasks = append(w.Tasks, t)
-		a.save("隔离工作树", r.Name+" / "+branch)
+		a.save("隔离工作树", t.creationEvidence(), func(event string) { t.Provenance.CreatedEvent = event })
 		return nil
 	case "execute":
 		i := taskIndex(w, q.ID)
@@ -146,7 +154,7 @@ func (a *App) work(q Request) (resultErr error) {
 		designs := make(map[string]bool)
 		for _, f := range plan.Files {
 			p := filepath.Clean(f.Path)
-			if filepath.IsAbs(p) || p == "." || strings.HasPrefix(p, ".."+string(os.PathSeparator)) || strings.ContainsAny(f.Content, "\x00") {
+			if !filepath.IsLocal(p) || p == "." || sensitiveDocumentPath(filepath.ToSlash(p), w.Exclude) || strings.ContainsAny(f.Content, "\x00") {
 				return errors.New("文件路径或内容非法")
 			}
 			dst := filepath.Join(t.Dir, p)
@@ -167,9 +175,20 @@ func (a *App) work(q Request) (resultErr error) {
 		}
 		t.DesignFiles = changedDesignFiles(t.Dir, designs)
 		t.Test = plan.Test
+		if t.Provenance == nil {
+			t.Provenance = &TaskProvenance{}
+		}
+		_, generatedDiff, snapshotErr := taskSnapshot(t)
+		if snapshotErr == nil {
+			t.Provenance.GeneratedDigest = hash(generatedDiff)
+			t.Provenance.GeneratedBlocks = diffBlocks(generatedDiff)
+		}
 		t.Status = "written"
 		t.Output = "等待用户在隔离容器中批准并运行"
-		a.save("角色写入工作树", t.ID+" / "+hash(strings.Join(t.Files, "|")))
+		if snapshotErr != nil {
+			t.Output = "变更已写入，未获得生成快照，无法核验远端来源。" + snapshotErr.Error()
+		}
+		a.save("角色写入工作树", t.generationEvidence(), func(event string) { t.Provenance.GeneratedEvent = event })
 		return nil
 	case "test":
 		i := taskIndex(w, q.ID)
@@ -211,13 +230,18 @@ func (a *App) work(q Request) (resultErr error) {
 			return errors.New("请先在隔离容器中运行并通过测试")
 		}
 		tree, diff, e := taskSnapshot(t)
-		if e != nil || tree != t.Tree {
+		if e != nil || tree != t.Tree || t.Provenance == nil || t.Provenance.TestedDiff != hash(diff) {
 			return a.requireRetest(t)
 		}
 		t.Tree, t.Diff = tree, diff
 		t.Status = "review"
 		t.Output = "已读取差异和文件摘要。请逐项审查"
-		a.save("审查工作树差异", t.ID+" / "+hash(diff))
+		if t.Provenance == nil {
+			t.Provenance = &TaskProvenance{}
+		}
+		t.Provenance.DiffDigest = hash(diff)
+		t.Provenance.ReviewedEvent = ""
+		a.save("审查工作树差异", t.ID+" / "+hash(diff), func(event string) { t.Provenance.ReviewedEvent = event })
 		return nil
 	case "commit":
 		i := taskIndex(w, q.ID)
@@ -245,7 +269,11 @@ func (a *App) work(q Request) (resultErr error) {
 		if _, e = runDir(t.Dir, "git", "read-tree", tree); e != nil {
 			return errors.New("无法暂存已审查的变更")
 		}
-		if out, commitErr := runDir(t.Dir, "git", "-c", "user.name=Council", "-c", "user.email=council@localhost", "commit", "-m", "Council: "+t.Title); commitErr != nil {
+		args := []string{"-c", "user.name=Council", "-c", "user.email=council@localhost", "commit", "-m", "Council: " + t.Title}
+		if trailer := t.provenanceTrailer(); trailer != "" {
+			args = append(args, "-m", trailer)
+		}
+		if out, commitErr := runDir(t.Dir, "git", args...); commitErr != nil {
 			// Restore only our staging, leaving edits from hooks or the user alone.
 			staged, indexErr := runDir(t.Dir, "git", "write-tree")
 			head, headErr := runDir(t.Dir, "git", "rev-parse", "HEAD")
@@ -261,9 +289,16 @@ func (a *App) work(q Request) (resultErr error) {
 			return e
 		}
 		t.Commit = strings.TrimSpace(v)
+		if !validCommit(t) {
+			return errors.New("提交已创建，但内容、父提交或审计摘要与审批结果不同，请检查任务分支")
+		}
 		t.Status = "committed"
 		t.Output = "提交已创建，尚未合并"
-		a.save("用户授权本地提交", t.Commit)
+		a.save("用户授权本地提交", t.Commit, func(event string) {
+			if t.Provenance != nil {
+				t.Provenance.CommittedEvent = event
+			}
+		})
 		return nil
 	case "merge":
 		i := taskIndex(w, q.ID)
@@ -305,6 +340,7 @@ func (a *App) work(q Request) (resultErr error) {
 		return errors.New("未知任务操作")
 	}
 }
+
 func discardTaskWorktree(repo string, t *Task) error {
 	git := func(args ...string) (string, error) {
 		return run("git", append([]string{"-C", repo}, args...)...)
@@ -354,7 +390,7 @@ func discardTaskWorktree(repo string, t *Task) error {
 	return nil
 }
 func (a *App) runTaskTest(t *Task, runContainer func() (string, error)) error {
-	before, _, err := taskSnapshot(t)
+	before, diff, err := taskSnapshot(t)
 	if err != nil {
 		return err
 	}
@@ -372,7 +408,21 @@ func (a *App) runTaskTest(t *Task, runContainer func() (string, error)) error {
 		return a.requireRetest(t)
 	}
 	t.Tree, t.Status = after, "tested"
-	a.save("隔离容器测试通过", t.ID+" / "+hash(output))
+	if t.Provenance == nil {
+		t.Provenance = &TaskProvenance{}
+	}
+	blocks := diffBlocks(diff)
+	generated := make(map[CodeBlock]bool)
+	for _, block := range t.Provenance.GeneratedBlocks {
+		generated[block] = true
+	}
+	for i := range blocks {
+		blocks[i].MatchesGeneration = generated[blocks[i]]
+	}
+	t.Provenance.Blocks = blocks
+	t.Provenance.TestCommandDigest, t.Provenance.TestOutputDigest = hash(t.Test), hash(output)
+	t.Provenance.TestedTree, t.Provenance.TestedDiff = after, hash(diff)
+	a.save("隔离容器测试通过", t.testEvidence(), func(event string) { t.Provenance.TestedEvent = event })
 	return nil
 }
 
@@ -414,7 +464,7 @@ func taskSnapshot(t *Task) (string, string, error) {
 	if _, err = git(append([]string{"add", "--"}, names...)...); err != nil {
 		return "", "", errors.New("变更读取失败")
 	}
-	diff, err := git("diff", "--cached", "--no-ext-diff", "--no-color", t.Base, "--")
+	diff, err := git("diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", t.Base, "--")
 	if err != nil || diff == "" {
 		return "", "", errors.New("工作树中没有可审查变更")
 	}
@@ -477,8 +527,16 @@ func (w *Workspace) taskRole(t *Task) Role {
 	return w.Roles[i]
 }
 func validCommit(t *Task) bool {
-	out, e := run("git", "-C", t.Dir, "rev-parse", "HEAD")
-	return e == nil && strings.TrimSpace(out) == t.Commit
+	out, e := run("git", "--no-replace-objects", "-C", t.Dir, "show", "-s", "--format=%H%n%P%n%T%n%B", "HEAD")
+	if e != nil {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimSpace(out), "\n", 4)
+	if len(parts) != 4 || strings.TrimSpace(parts[0]) != t.Commit || strings.TrimSpace(parts[1]) != t.Base || strings.TrimSpace(parts[2]) != t.Tree {
+		return false
+	}
+	trailer := t.provenanceTrailer()
+	return trailer == "" || strings.HasSuffix(strings.TrimSpace(parts[3]), "\n"+trailer)
 }
 func sandboxTestCommand(command string) ([]string, error) {
 	if strings.TrimSpace(command) == "" || len(command) > 2000 || strings.ContainsAny(command, "\x00\r\n;&|`$><") {

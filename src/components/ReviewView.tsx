@@ -24,6 +24,7 @@ interface ReviewViewProps {
   pullRequest: PullRequestItem | null;
   theme: ThemeMode;
   actionLabel?: string;
+  provenancePanel?: React.ReactNode;
   onApprovePr: (prId: string) => void;
   onApplyRecommendation: (prId: string, recId: string) => void;
   onNavigateView: (view: WorkspaceView) => void;
@@ -49,6 +50,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   pullRequest,
   theme,
   actionLabel,
+  provenancePanel,
   onApprovePr,
   onApplyRecommendation,
   onNavigateView,
@@ -312,10 +314,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               Open Sandbox
             </button>
 
-            <button
+            {actionLabel && <button
               type="button"
               onClick={() => onApprovePr(pullRequest.id)}
-              disabled={!actionLabel || pullRequest.status === 'approved'}
+              disabled={pullRequest.status === 'approved'}
               className={`press-scale inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
                 pullRequest.status === 'approved'
                   ? 'bg-[var(--surface-panel)] text-emerald-700 dark:text-[#00C29F] border border-[var(--border-hairline)] cursor-default'
@@ -324,9 +326,9 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>
-                {actionLabel || t('只读评审', 'Read-only review')}
+                {actionLabel}
               </span>
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -375,6 +377,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       <div className="flex-1 min-h-40 overflow-y-auto p-4 sm:p-6 space-y-5">
         {subTab === 'thread' && (
           <div className="animate-message-in max-w-3xl space-y-4">
+            {provenancePanel}
             <section className="p-4 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] space-y-2">
               <div className="text-xs font-medium text-[var(--text-muted)]">
                 PR Summary · {pullRequest.model}
@@ -427,7 +430,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   </div>
                 </div>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  点击右上角「PR #{pullRequest.number} 进度」胶囊按钮，可展开动态进度追踪卡片并实时查看最新检查状态。
+                  此处预览最近更新的最多 8 个 PR，每个 PR 显示最近提交的最多 30 条检查。合并条件请在 GitHub 查看。
                 </p>
               </section>
             ) : (
@@ -506,6 +509,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
         {subTab === 'findings' && (
           <div className="animate-message-in space-y-3 xl:hidden">
+            {pullRequest.recommendations.length === 0 && (
+              <p className="text-sm text-[var(--text-secondary)]">
+                {t('暂无 Council 评审建议。检查状态请查看 PR 进度。', 'No Council recommendations recorded. See PR progress for check results.')}
+              </p>
+            )}
             {pullRequest.recommendations.map((rec) => (
               <div
                 key={rec.id}

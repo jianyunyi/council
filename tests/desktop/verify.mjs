@@ -278,10 +278,15 @@ async function checkSession(page, topic, hasProposal, legacyDisplay = false) {
   const transcript = await main.innerText();
   assert.ok(!transcript.includes(other), 'Messages from the other session leaked');
   assert.equal(transcript.includes('最小可验证行为'), hasProposal);
+  if (previous && !legacyDisplay && hasProposal) {
+    assert.match(transcript, /总量未知（已记录 [1-9]\d*/);
+    return;
+  }
   const usage = transcript.match(/(\d+)\s*\/\s*12\s*·\s*(\d+)(?:\s*\/\s*(\d+|∞))? tokens/);
   assert.ok(usage, 'Missing request and token counters');
   assert.equal(Number(usage[1]), hasProposal ? 1 : 0);
-  assert.equal(Number(usage[2]) > 0, hasProposal);
+  if (legacyDisplay) assert.equal(Number(usage[2]) > 0, hasProposal);
+  else assert.equal(Number(usage[2]), 0, 'Offline simulation does not consume model tokens');
   if (legacyDisplay && !hasProposal && !usage[3]) tokenLimit = '∞';
   assert.equal(usage[3], legacyDisplay && tokenLimit === '∞' ? undefined : tokenLimit);
   if (hasProposal) assert.match(transcript, /Demo/);
@@ -687,6 +692,10 @@ try {
     await failureCard.getByRole('button', { name: /剩余 1 次/ }).waitFor();
     assert.equal((await failureCard.innerText()).split('Local service unavailable').length, 2);
     await button(page, '重试席位').waitFor();
+    await area(page).getByText(/总量未知（已记录 37/).first().waitFor();
+    await button(page, '审计').click();
+    await page.getByRole('dialog').getByText(/Token 总量未知，已记录/).waitFor();
+    await button(page.getByRole('dialog'), '关闭').click();
     await capture(page, '07-api-error');
     assert.equal(report.requests.length, 2);
     await entry(page, alpha).click();
@@ -815,6 +824,7 @@ try {
     report.checks.push('Gantt task detail opens the matching sandbox with its recorded command');
     await primaryTab(page, 'PR 评审').click();
     await area(page).getByText('任务来源与操作记录', {exact:true}).waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(), /全部检查通过|All council checks passed/i);
     await button(page,'PR #1 进度').click();
     await page.getByText(result.Status === 'tested' ? '等待审查差异' : '等待隔离测试通过', {exact:true}).first().waitFor();
     assert.doesNotMatch(await page.locator('body').innerText(), /14 of 21 passed|Live in|0:42/);
@@ -834,6 +844,11 @@ try {
     await dialog.getByLabel('模型 ID').fill('review-fixture');
     await dialog.getByLabel('职责').fill('核对任务记录');
     await dialog.getByLabel('Skill', {exact:true}).fill('只核对任务');
+    assert.equal(await button(dialog, '保存角色').isDisabled(), true);
+    await button(dialog, '审阅手写 Skill').click();
+    await dialog.getByText('来源 手动输入', {exact:true}).waitFor();
+    await dialog.locator('pre').filter({hasText:'只核对任务'}).waitFor();
+    await dialog.getByLabel('我已审阅来源与完整内容，允许此角色使用该 Skill').check();
     await dialog.getByLabel('读取授权上下文').check();
     await button(dialog, '保存角色').click();
     await dialog.waitFor({state:'hidden'});
@@ -843,6 +858,7 @@ try {
     await button(page, '编辑角色与权限').click();
     assert.equal(await dialog.getByLabel('模型 ID').inputValue(), 'review-fixture');
     assert.equal(await dialog.getByLabel('Skill', {exact:true}).inputValue(), '只核对任务');
+    await dialog.getByText('已审阅 · 手动输入', {exact:true}).waitFor();
     for (const label of ['写入独立工作树', '请求运行测试', '创建本地提交', '向远端分享']) {
       assert.equal(await dialog.getByLabel(label).isChecked(), false);
     }

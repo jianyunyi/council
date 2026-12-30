@@ -15,7 +15,12 @@ import (
 	"sync"
 )
 
-var defaultRoles = []Role{{"DeepSeek", "deepseek-chat", "提出可落地方案", "", "讨论", true, false, false, false, false}, {"GPT", "gpt-4.1", "质疑假设并寻找失败路径", "", "讨论", true, false, false, false, false}, {"Claude", "claude-sonnet-4", "独立审查安全和测试", "", "讨论", true, false, false, false, false}, {"Kimi", "kimi-k2", "合并意见并解释权衡", "", "讨论", true, false, false, false, false}}
+var defaultRoles = []Role{
+	{Name: "DeepSeek", Model: "deepseek-chat", Duty: "提出可落地方案", Scope: "讨论", Read: true},
+	{Name: "GPT", Model: "gpt-4.1", Duty: "质疑假设并寻找失败路径", Scope: "讨论", Read: true},
+	{Name: "Claude", Model: "claude-sonnet-4", Duty: "独立审查安全和测试", Scope: "讨论", Read: true},
+	{Name: "Kimi", Model: "kimi-k2", Duty: "合并意见并解释权衡", Scope: "讨论", Read: true},
+}
 
 var workspaceAccent = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
@@ -92,12 +97,17 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 	req := map[string]any{
 		"Base": route.base, "Key": route.key, "Provider": route.provider, "TimeoutSec": timeoutSec,
 		"AutoRetries": autoRetries,
-		"Model":       route.role.Model, "Role": route.role.Name, "Skill": route.role.Skill,
+		"Model":       route.role.Model, "Role": route.role.Name, "Skill": route.role.reviewedSkill(),
 		"Stage": stage, "Text": topic, "Context": context, "Limit": limit,
 	}
 	var toolState sync.Mutex
 	metered := false
+	latestCallMetered := false
 	var toolSession *Session
+	var usageSession *Session
+	if w := a.w(); w != nil && stage != "models" {
+		usageSession = w.ActiveSession()
+	}
 	if w := a.w(); route.base != "" && stage != "models" && stage != "执行" && route.role.Read && w != nil {
 		toolSession = w.ActiveSession()
 		if summary := workspaceSummaryForSession(w, toolSession, route.key); summary != "" {
@@ -177,10 +187,15 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 	if e = cmd.Start(); e != nil {
 		return "", nil, fmt.Errorf("网关启动失败：%w", e)
 	}
+	defer func() {
+		if usageSession != nil && !latestCallMetered {
+			usageSession.recordUsage(nil)
+		}
+	}()
 	var result struct {
 		Done  bool
 		Text  string
-		Usage int
+		Usage *int
 		Error string
 	}
 	var traces []ToolTrace
@@ -195,7 +210,7 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 			Reason         string
 			Done           bool
 			Text           string
-			Usage          int
+			Usage          *int
 			Error          string
 			ToolRound      bool
 			AdditionalCall bool
@@ -233,11 +248,13 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 		if toolSession != nil && (v.ToolRound || v.AdditionalCall) {
 			toolState.Lock()
 			if v.ToolRound {
-				toolSession.Tokens += max(0, v.Usage)
+				toolSession.recordUsage(v.Usage)
 				metered = true
+				latestCallMetered = true
 			}
 			if v.AdditionalCall {
 				toolSession.Calls++
+				latestCallMetered = false
 			}
 			toolState.Unlock()
 		}
@@ -246,6 +263,8 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 			if w := a.w(); w != nil && w.ActiveSession() != nil {
 				toolState.Lock()
 				w.ActiveSession().Calls++
+				w.ActiveSession().recordUsage(nil)
+				latestCallMetered = false
 				toolState.Unlock()
 			}
 			a.send(fmt.Sprintf("（第 %d/%d 次自动重试：%s）\n", v.RetryAttempt, v.MaxRetries, v.Reason))
@@ -290,10 +309,9 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 	if !result.Done {
 		return "", traces, errors.New("模型未返回完整结果")
 	}
-	if w := a.w(); w != nil && stage != "models" && !metered {
-		if session := w.ActiveSession(); session != nil {
-			session.Tokens += result.Usage
-		}
+	if usageSession != nil && !metered {
+		usageSession.recordUsage(result.Usage)
+		latestCallMetered = true
 	}
 	return result.Text, traces, nil
 }
@@ -321,7 +339,7 @@ func (a *App) openDirect(index int) error {
 	created := now()
 	s := Session{
 		ID: id(), Topic: w.Roles[index].Name + " 私聊", Direct: true, Seats: []int{index},
-		Round: 1, CreatedAt: created, UpdatedAt: created, UsageKnown: true,
+		Round: 1, CreatedAt: created, UpdatedAt: created, UsageKnown: true, UsageTracked: true,
 	}
 	w.Sessions = append(w.Sessions, s)
 	w.ActiveSessionID = s.ID
@@ -333,8 +351,20 @@ func (s *Session) requestLimitReached(w *Workspace) bool {
 	return (w.MaxCalls > 0 && s.Calls >= w.MaxCalls) || (w.MaxTokens > 0 && s.Tokens >= w.MaxTokens)
 }
 
+func (s *Session) recordUsage(usage *int) {
+	if usage == nil || *usage < 0 {
+		s.UsageKnown = false
+		return
+	}
+	s.Tokens += min(*usage, int(^uint(0)>>1)-s.Tokens)
+}
+
 func (s *Session) budgetSummary() error {
-	return fmt.Errorf("已达到议事预算上限，已停止调度。累计 %d 轮、%d 次请求、%d tokens，已完成 %d/4 个议事阶段。", s.Round, s.Calls, s.Tokens, s.Step)
+	usage := fmt.Sprintf("%d tokens", s.Tokens)
+	if !s.UsageKnown {
+		usage = fmt.Sprintf("已记录 %d tokens，总用量未知", s.Tokens)
+	}
+	return fmt.Errorf("已达到议事预算上限，已停止调度。累计 %d 轮、%d 次请求、%s，已完成 %d/4 个议事阶段。", s.Round, s.Calls, usage, s.Step)
 }
 
 func (a *App) meeting(q Request) error {

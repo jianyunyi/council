@@ -296,7 +296,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <div className="space-y-3 px-0.5">
             {activePr.recommendations.length === 0 ? (
               <div className="p-4 rounded-[14px] bg-[var(--fill-1)] text-xs text-[var(--text-secondary)]">
-                No blocking recommendations found. All council checks passed.
+                {t('暂无 Council 评审建议。检查状态请查看 PR 进度。', 'No Council recommendations recorded. See PR progress for check results.')}
               </div>
             ) : (
               activePr.recommendations.map((rec, idx) => (

@@ -1,5 +1,19 @@
 # Council 实施与验收
 
+## 远端交付、来源审阅和用量
+
+本地 Windows 构建在 `src-tauri/target/release/council.exe`，保留同目录引擎、Node 与 adapter。以 `npm run tauri -- build --no-bundle` 构建，主程序 SHA-256 为 `666972777C1E859A889AB9045845DCC1D198428799DE6180FEFB6F2958EA3AD4`。测试记录位于 `work/council-delivery/`。
+
+| 范围 | 实际结果 | 证据 |
+| --- | --- | --- |
+| 自动测试和构建 | `npm test` 的 21 项 Node 测试与 Go 套件通过。`go vet ./...`、Rust 2 项测试、前端与 Tauri 构建、`git diff --check` 通过 | `tests-final.log`、`vet.log`、`rust.log`、`build.log` |
+| 真实桌面和本机模型模拟 | WebView2 隔离数据回归 35 项通过。包含 Skill 审阅与重载、独立角色权限、评审空态、未知用量和审计小计。无页面错误、控制台错误或 CSP 违规 | `work/v3-desktop/run-8Plf27/result.json` |
+| 真实 GitHub 只读 | 已登录 gh 的桌面回归 36 项通过。覆盖账号、仓库选择、PR、差异、刷新和断开。更新的 GraphQL 查询返回最近 8 条 PR，检查数据均为空 | `work/v3-desktop/run-2OeDTq/result.json`、`gh-read.log` |
+| GitHub 写入模拟 | 真实临时 Git 仓库、任务工作树、提交和 SQLite。容器通过结果与远端接口使用测试替身。核对越权、账号和目标变化、提交和来源篡改、跨仓库 PR、重复操作、重启与缺失 SQLite 记录。Edge 用模拟桌面接口验证取消、逐步确认、只读核验和合并 | [引擎测试](../engine/delivery_test.go)、[界面测试](../tests/desktop/github-delivery.mjs)、`github-ui.log`、`github-confirmation.png` |
+| Skill 与计量 | 本地文件预览绑定角色和内容快照，拒绝伪造回执与重复使用。OpenAI、Anthropic 和 Ollama 的本机响应覆盖缺失、部分和明确零用量。SSE 测试验证后续有计量的请求不会覆盖历史未知状态 | [引擎测试](../engine/delivery_test.go)、[适配器测试](../tests/providers.mjs) |
+
+首次专项测试遇到本机 Git 对 SSH 远端的 443 端口改写，已补目标识别。首次桌面回归在重新打开角色后无法按标签定位 Skill 字段，补充可访问名称后复跑通过。Docker Desktop Linux 引擎管道不可用，实测保留待重试状态，未在宿主机执行生成脚本。未对真实 GitHub 写入，未验证真实容器成功、真实付费模型和原生 Skill 文件选择对话框，未安装或发布新版本。
+
 ## 0.3.7 Windows x64 发布验证
 
 2026-12-29 使用 `npm run desktop:build` 生成 `Council_0.3.7_x64-setup.exe`。安装包 SHA-256 为 `57aacb61b7f0d4decc6f5517987cb501255e65aae470f43fb91abb8e062fffc4`。安装器和解包程序均为 0.3.7。引擎、Node、适配器和许可证与构建目录一致。主程序仅有 Tauri 写入的 NSIS 类型标记不同。以下桌面检查运行的是从安装包解出的程序，未运行安装向导或覆盖用户安装。
