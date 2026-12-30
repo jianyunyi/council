@@ -1,0 +1,32 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --surface-canvas: #FAF9F7;
+  --surface-panel: #F3F1ED;
+  --surface-card: #FFFFFF;
+  --sidebar-surface: #FFFFFF;
+  --border-hairline: rgba(24, 24, 27, 0.09);
+  --text-primary: #18181B;
+  --text-secondary: #52525B;
+  --text-muted: #71717A;
+  --accent-teal: #0D9488;
+}
+
+.dark {
+  --surface-canvas: #0B0C0E;
+  --surface-panel: #121418;
+  --surface-card: #171A20;
+  --sidebar-surface: #1D2025;
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --text-primary: #F4F4F5;
+  --text-secondary: #A1A1AA;
+  --text-muted: #71717A;
+  --accent-teal: #00C29F;
+}
+
+html, body {
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: "DM Sans", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
