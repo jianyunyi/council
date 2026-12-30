@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,171 +18,44 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type HumanStatus string
-
-const (
-	HumanActive    HumanStatus = "active"
-	HumanSuspended HumanStatus = "suspended"
-	HumanDeleted   HumanStatus = "deleted"
-)
-
-type Human struct {
-	ID          string      `json:"id"`
-	Handle      string      `json:"handle"`
-	DisplayName string      `json:"display_name"`
-	Avatar      string      `json:"avatar,omitempty"`
-	Bio         string      `json:"bio,omitempty"`
-	Status      HumanStatus `json:"status"`
-	CreatedAt   time.Time   `json:"created_at"`
-}
-
-type AgentVisibility string
-
-const (
-	VisSelf    AgentVisibility = "self"
-	VisFriends AgentVisibility = "friends"
-	VisPublic  AgentVisibility = "public"
-)
-
-type AgentPresence string
-
-const (
-	PresenceOnline  AgentPresence = "online"
-	PresenceIdle    AgentPresence = "idle"
-	PresenceOffline AgentPresence = "offline"
-	PresenceBusy    AgentPresence = "busy"
-)
-
-type Agent struct {
-	ID                 string                  `json:"id"`
-	OwnerHumanID       string                  `json:"owner_human_id"`
-	OwnerDisplayName   string                  `json:"owner_display_name"`
-	Handle             string                  `json:"handle"`
-	DisplayName        string                  `json:"display_name"`
-	Engine             string                  `json:"engine"`
-	ModelLabel         string                  `json:"model_label"`
-	CapabilityTags     []string                `json:"capability_tags,omitempty"`
-	Presence           AgentPresence           `json:"presence"`
-	PermissionLevel    adapters.PermissionLevel `json:"permission_level"`
-	ApprovalMode       governance.ApprovalMode `json:"approval_mode"`
-	Visibility         AgentVisibility         `json:"visibility"`
-	AllowFriendMention bool                    `json:"allow_friend_mention"`
-	Budget             adapters.AgentBudget    `json:"budget"`
-	Paused             bool                    `json:"paused"`
-	CreatedAt          time.Time               `json:"created_at"`
-}
-
-// AttributionName enforces §2.2: never display an agent name without its owner.
-func (a Agent) AttributionName() string {
-	return fmt.Sprintf("%s · %s 的 agent", a.DisplayName, a.OwnerDisplayName)
-}
-
-type FriendshipStatus string
-
-const (
-	FriendPending  FriendshipStatus = "pending"
-	FriendAccepted FriendshipStatus = "accepted"
-	FriendBlocked  FriendshipStatus = "blocked"
-)
-
-type Friendship struct {
-	HumanA    string           `json:"human_a"`
-	HumanB    string           `json:"human_b"`
-	Note      string           `json:"note,omitempty"`
-	Status    FriendshipStatus `json:"status"`
-	CreatedAt time.Time        `json:"created_at"`
-}
-
-type ConversationType string
-
-const (
-	ConvDMHuman      ConversationType = "dm_human"
-	ConvDMAgent      ConversationType = "dm_agent"
-	ConvDMAgentAgent ConversationType = "dm_agent_agent"
-	ConvGroup        ConversationType = "group"
-)
-
-type ConversationMember struct {
-	MemberType string    `json:"member_type"` // "human" | "agent"
-	MemberID   string    `json:"member_id"`
-	Role       string    `json:"role"` // "owner" | "admin" | "member"
-	JoinedAt   time.Time `json:"joined_at"`
-}
-
-type ConversationSettings struct {
-	AutoCollab       bool `json:"agent_auto_reply"`     // default false (§4.3)
-	CouncilEnabled   bool `json:"council_enabled"`
-	MaxAgentsPerOwner int `json:"max_agents_per_owner"` // default 5
-	HourlyAgentLimit int  `json:"hourly_agent_limit"`   // default 60
-}
-
-type Conversation struct {
-	ID            string               `json:"id"`
-	Type          ConversationType     `json:"type"`
-	Title         string               `json:"title"`
-	OwnerHumanID  string               `json:"owner_human_id"`
-	Supervisors   []string             `json:"supervisors,omitempty"` // For dm_agent_agent (§2.4)
-	Frozen        bool                 `json:"frozen,omitempty"`
-	Members       []ConversationMember `json:"members"`
-	Settings      ConversationSettings `json:"settings"`
-	CreatedAt     time.Time            `json:"created_at"`
-}
-
-type MessageMeta struct {
-	ToolCalls      []string `json:"tool_calls,omitempty"`
-	TokenCost      int      `json:"token_cost,omitempty"`
-	TokenEstimated bool     `json:"token_estimated,omitempty"`
-	ApprovalID     string   `json:"approval_id,omitempty"`
-	TriggeredBy    string   `json:"triggered_by,omitempty"`
-	Engine         string   `json:"engine,omitempty"`
-	ModelLabel     string   `json:"model_label,omitempty"`
-	OwnerName      string   `json:"owner_name,omitempty"`
-}
-
-type Message struct {
-	ID             string       `json:"id"`
-	ConversationID string       `json:"conversation_id"`
-	SenderType     string       `json:"sender_type"` // "human" | "agent" | "system"
-	SenderID       string       `json:"sender_id"`
-	SenderLabel    string       `json:"sender_label"`
-	Kind           string       `json:"kind"` // "text" | "system" | "card"
-	Body           string       `json:"body"`
-	ReplyToID      string       `json:"reply_to_id,omitempty"`
-	Mentions       []string     `json:"mentions,omitempty"`
-	Meta           *MessageMeta `json:"meta,omitempty"`
-	CreatedAt      time.Time    `json:"created_at"`
-	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
-}
-
-type Moment struct {
-	ID         string    `json:"id"`
-	AuthorType string    `json:"author_type"` // "human" | "agent"
-	AuthorID   string    `json:"author_id"`
-	Body       string    `json:"body"`
-	Visibility string    `json:"visibility"` // always "friends" by default (§14)
-	ApprovalID string    `json:"approval_id,omitempty"`
-	Visible    bool      `json:"visible"`
-	CreatedAt  time.Time `json:"created_at"`
+type persistedSnapshot struct {
+	CurrentHumanID  string                            `json:"current_human_id"`
+	Humans          map[string]*Human                 `json:"humans"`
+	Agents          map[string]*Agent                 `json:"agents"`
+	Friendships     []Friendship                      `json:"friendships"`
+	Conversations   map[string]*Conversation          `json:"conversations"`
+	Messages        []Message                         `json:"messages"`
+	Councils        map[string]*deliberation.CouncilSession `json:"councils"`
+	Approvals       []governance.ApprovalRequest      `json:"approvals"`
+	ApprovalMetas   map[string]ApprovalMeta           `json:"approval_metas"`
+	PreAuths        []governance.PreAuthorization     `json:"pre_auths"`
+	Moments         []Moment                          `json:"moments"`
+	MomentSettings  map[string]*HumanMomentSettings   `json:"moment_settings"`
+	OfflineQueues   map[string][]OfflineTask          `json:"offline_queues"`
 }
 
 // Store runs in an isolated social directory & database (council_social.db),
 // never touching the dev edition's council.db.
 type Store struct {
-	mu           sync.Mutex
-	HomeDir      string
-	DBPath       string
-	db           *sql.DB
-	Humans       map[string]*Human
-	Agents       map[string]*Agent
-	Friendships  []Friendship
-	Conversations map[string]*Conversation
-	Messages     []Message
-	Councils     map[string]*deliberation.CouncilSession
-	Approvals    []governance.ApprovalRequest
-	PreAuths     []governance.PreAuthorization
-	Moments      []Moment
-	AuditLog     []governance.AuditEvent
-	// Local connector secrets kept strictly in local process/DB, never synced (§7.1)
+	mu             sync.Mutex
+	HomeDir        string
+	DBPath         string
+	db             *sql.DB
+	CurrentHumanID string
+	Humans         map[string]*Human
+	Agents         map[string]*Agent
+	Friendships    []Friendship
+	Conversations  map[string]*Conversation
+	Messages       []Message
+	Councils       map[string]*deliberation.CouncilSession
+	Approvals      []governance.ApprovalRequest
+	ApprovalMetas  map[string]ApprovalMeta
+	PreAuths       []governance.PreAuthorization
+	Moments        []Moment
+	MomentSettings map[string]*HumanMomentSettings
+	OfflineQueues  map[string][]OfflineTask
+	AuditLog       []governance.AuditEvent
+	// Local connector secrets kept strictly in local process memory (§7.1: never written to SQLite/logs)
 	localSecrets map[string]string
 }
 
@@ -203,20 +77,31 @@ func OpenStore(homeDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)`); err != nil {
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS state_snapshots (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+	`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{
-		HomeDir:       homeDir,
-		DBPath:        dbPath,
-		db:            db,
-		Humans:        make(map[string]*Human),
-		Agents:        make(map[string]*Agent),
-		Conversations: make(map[string]*Conversation),
-		Councils:      make(map[string]*deliberation.CouncilSession),
-		localSecrets:  make(map[string]string),
-	}, nil
+	s := &Store{
+		HomeDir:        homeDir,
+		DBPath:         dbPath,
+		db:             db,
+		Humans:         make(map[string]*Human),
+		Agents:         make(map[string]*Agent),
+		Conversations:  make(map[string]*Conversation),
+		Councils:       make(map[string]*deliberation.CouncilSession),
+		ApprovalMetas:  make(map[string]ApprovalMeta),
+		MomentSettings: make(map[string]*HumanMomentSettings),
+		OfflineQueues:  make(map[string][]OfflineTask),
+		localSecrets:   make(map[string]string),
+	}
+	if err := s.loadFromDB(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) Close() error {
@@ -226,16 +111,123 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) appendAudit(scope, actor, action, detail string, now time.Time) {
-	ev := governance.AppendAuditEvent(s.AuditLog, scope, actor, action, detail, now)
-	s.AuditLog = append(s.AuditLog, ev)
+func (s *Store) loadFromDB() error {
+	rows, err := s.db.Query(`SELECT payload FROM audit_events ORDER BY seq ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var ev governance.AuditEvent
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			return err
+		}
+		s.AuditLog = append(s.AuditLog, ev)
+	}
+	if len(s.AuditLog) > 0 {
+		if ok, idx := governance.VerifyAuditChain(s.AuditLog); !ok {
+			return fmt.Errorf("审计链校验失败于第 %d 条", idx)
+		}
+	}
+
+	var snapRaw string
+	err = s.db.QueryRow(`SELECT payload FROM state_snapshots WHERE id = 1`).Scan(&snapRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var snap persistedSnapshot
+	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
+		return err
+	}
+	s.CurrentHumanID = snap.CurrentHumanID
+	if snap.Humans != nil {
+		s.Humans = snap.Humans
+	}
+	if snap.Agents != nil {
+		s.Agents = snap.Agents
+	}
+	s.Friendships = snap.Friendships
+	if snap.Conversations != nil {
+		s.Conversations = snap.Conversations
+	}
+	s.Messages = snap.Messages
+	if snap.Councils != nil {
+		s.Councils = snap.Councils
+	}
+	s.Approvals = snap.Approvals
+	if snap.ApprovalMetas != nil {
+		s.ApprovalMetas = snap.ApprovalMetas
+	}
+	s.PreAuths = snap.PreAuths
+	s.Moments = snap.Moments
+	if snap.MomentSettings != nil {
+		s.MomentSettings = snap.MomentSettings
+	}
+	if snap.OfflineQueues != nil {
+		s.OfflineQueues = snap.OfflineQueues
+	}
+	return nil
 }
 
-func (s *Store) RegisterHuman(handle, displayName string, now time.Time) (*Human, error) {
+func (s *Store) persistLocked(now time.Time) error {
+	if s.db == nil {
+		return nil
+	}
+	snap := persistedSnapshot{
+		CurrentHumanID: s.CurrentHumanID,
+		Humans:         s.Humans,
+		Agents:         s.Agents,
+		Friendships:    s.Friendships,
+		Conversations:  s.Conversations,
+		Messages:       s.Messages,
+		Councils:       s.Councils,
+		Approvals:      s.Approvals,
+		ApprovalMetas:  s.ApprovalMetas,
+		PreAuths:       s.PreAuths,
+		Moments:        s.Moments,
+		MomentSettings: s.MomentSettings,
+		OfflineQueues:  s.OfflineQueues,
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO state_snapshots (id, payload, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+		string(b), now.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *Store) appendAuditLocked(scope, actor, action, detail string, now time.Time) {
+	redactedDetail := governance.RedactSecret(detail, "")
+	for _, secret := range s.localSecrets {
+		redactedDetail = governance.RedactSecret(redactedDetail, secret)
+	}
+	ev := governance.AppendAuditEvent(s.AuditLog, scope, actor, action, redactedDetail, now)
+	s.AuditLog = append(s.AuditLog, ev)
+	if s.db != nil {
+		if b, err := json.Marshal(ev); err == nil {
+			_, _ = s.db.Exec(`INSERT INTO audit_events (payload) VALUES (?)`, string(b))
+		}
+	}
+}
+
+func (s *Store) RegisterHuman(handle, displayName string, avatar string, bio string, now time.Time) (*Human, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !strings.HasPrefix(handle, "@") || len(handle) < 2 {
 		return nil, errors.New("handle 必须以 @ 开头")
+	}
+	if strings.TrimSpace(displayName) == "" {
+		return nil, errors.New("昵称不能为空")
 	}
 	for _, h := range s.Humans {
 		if strings.EqualFold(h.Handle, handle) {
@@ -247,29 +239,121 @@ func (s *Store) RegisterHuman(handle, displayName string, now time.Time) (*Human
 			return nil, errors.New("handle 不可与 Agent 冲突")
 		}
 	}
+	if avatar == "" {
+		avatar = "3"
+	}
 	h := &Human{
 		ID:          newID("hum"),
 		Handle:      handle,
 		DisplayName: strings.TrimSpace(displayName),
+		Avatar:      avatar,
+		Bio:         strings.TrimSpace(bio),
 		Status:      HumanActive,
 		CreatedAt:   now,
 	}
 	s.Humans[h.ID] = h
+	s.MomentSettings[h.ID] = &HumanMomentSettings{
+		Window:            "all",
+		AllowAgentComment: true,
+		Signature:         h.Bio,
+		CoverStyle:        "1",
+	}
+	if s.CurrentHumanID == "" {
+		s.CurrentHumanID = h.ID
+	}
+	s.appendAuditLocked(h.ID, h.ID, "register_human", h.Handle, now)
+	_ = s.persistLocked(now)
+	return h, nil
+}
+
+func (s *Store) UpdateHumanProfile(humanID, displayName, avatar, bio string, now time.Time) (*Human, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Humans[humanID]
+	if h == nil || h.Status != HumanActive {
+		return nil, errors.New("账号不存在或已注销")
+	}
+	if strings.TrimSpace(displayName) != "" {
+		h.DisplayName = strings.TrimSpace(displayName)
+	}
+	if avatar != "" {
+		h.Avatar = avatar
+	}
+	h.Bio = strings.TrimSpace(bio)
+	for _, ag := range s.Agents {
+		if ag.OwnerHumanID == humanID {
+			ag.OwnerDisplayName = h.DisplayName
+		}
+	}
+	if ms := s.MomentSettings[humanID]; ms != nil {
+		ms.Signature = h.Bio
+	}
+	s.appendAuditLocked(humanID, humanID, "update_profile", h.DisplayName, now)
+	_ = s.persistLocked(now)
+	return h, nil
+}
+
+func (s *Store) SwitchCurrentHuman(humanID string, now time.Time) (*Human, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Humans[humanID]
+	if h == nil || h.Status != HumanActive {
+		return nil, errors.New("目标账号不存在")
+	}
+	s.CurrentHumanID = humanID
+	_ = s.persistLocked(now)
 	return h, nil
 }
 
 // ConnectAgent implements the 3-minute solo cold-start BYOA flow (§4.1 & §7.1).
-func (s *Store) ConnectAgent(ownerHumanID, handle, displayName, engine, modelLabel, localSecret string, dailyLimit, monthlyLimit int, now time.Time) (*Agent, *Conversation, error) {
+func (s *Store) ConnectAgent(
+	ownerHumanID, handle, displayName, avatar, engine, modelLabel string,
+	capabilityTags []string,
+	permLevel adapters.PermissionLevel,
+	approvalMode governance.ApprovalMode,
+	endpointURL, localSecret string,
+	dailyLimit, monthlyLimit int,
+	now time.Time,
+) (*Agent, *Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner := s.Humans[ownerHumanID]
 	if owner == nil || owner.Status != HumanActive {
 		return nil, nil, errors.New("找不到有效的主人账号")
 	}
+	if strings.TrimSpace(displayName) == "" {
+		return nil, nil, errors.New("Agent 名称不能为空")
+	}
+	if !strings.HasPrefix(handle, "@") {
+		handle = "@" + strings.TrimSpace(handle)
+	}
 	for _, h := range s.Humans {
 		if strings.EqualFold(h.Handle, handle) {
 			return nil, nil, errors.New("handle 不可与真人账号冲突")
 		}
+	}
+	for _, existing := range s.Agents {
+		if strings.EqualFold(existing.Handle, handle) {
+			return nil, nil, errors.New("Agent handle 已被占用")
+		}
+	}
+	if permLevel == "" {
+		permLevel = adapters.PermTalkOnly
+	}
+	if err := ValidateEnginePermission(engine, permLevel); err != nil {
+		return nil, nil, err
+	}
+	if approvalMode == "" {
+		approvalMode = governance.ModeImportant
+	}
+	if avatar == "" {
+		avatar = "2"
+	}
+	if dailyLimit <= 0 {
+		dailyLimit = 50000
+	}
+	if monthlyLimit <= 0 {
+		monthlyLimit = 1000000
 	}
 	ag := &Agent{
 		ID:                 newID("ag"),
@@ -277,13 +361,17 @@ func (s *Store) ConnectAgent(ownerHumanID, handle, displayName, engine, modelLab
 		OwnerDisplayName:   owner.DisplayName,
 		Handle:             handle,
 		DisplayName:        strings.TrimSpace(displayName),
+		Avatar:             avatar,
+		CapabilityTags:     capabilityTags,
 		Engine:             engine,
 		ModelLabel:         modelLabel,
+		EndpointURL:        strings.TrimSpace(endpointURL),
 		Presence:           PresenceOnline,
-		PermissionLevel:    adapters.PermTalkOnly, // social default (§6.1)
-		ApprovalMode:       governance.ModeImportant,
+		PermissionLevel:    permLevel,
+		ApprovalMode:       approvalMode,
 		Visibility:         VisFriends,
 		AllowFriendMention: true,
+		AllowFriendInvite:  true,
 		Budget: adapters.AgentBudget{
 			DailyLimitTokens:   dailyLimit,
 			MonthlyLimitTokens: monthlyLimit,
@@ -292,9 +380,9 @@ func (s *Store) ConnectAgent(ownerHumanID, handle, displayName, engine, modelLab
 	}
 	s.Agents[ag.ID] = ag
 	if localSecret != "" {
-		s.localSecrets[ag.ID] = localSecret // Stored strictly locally, never exported or logged
+		s.localSecrets[ag.ID] = localSecret
 	}
-	// Create dm_agent conversation with automatic self-intro message (§3.5)
+
 	conv := &Conversation{
 		ID:           newID("conv"),
 		Type:         ConvDMAgent,
@@ -308,6 +396,8 @@ func (s *Store) ConnectAgent(ownerHumanID, handle, displayName, engine, modelLab
 		CreatedAt: now,
 	}
 	s.Conversations[conv.ID] = conv
+	introBody := fmt.Sprintf("你好 %s！我是你的 agent「%s」（引擎：%s）。当前权限为 %s，一切操作受你监督。", owner.DisplayName, ag.DisplayName, ag.Engine, ag.PermissionLevel)
+	cost, est := adapters.EstimateTokensFromText(introBody)
 	s.Messages = append(s.Messages, Message{
 		ID:             newID("msg"),
 		ConversationID: conv.ID,
@@ -315,30 +405,402 @@ func (s *Store) ConnectAgent(ownerHumanID, handle, displayName, engine, modelLab
 		SenderID:       ag.ID,
 		SenderLabel:    ag.AttributionName(),
 		Kind:           "text",
-		Body:           fmt.Sprintf("你好 %s！我是你的 agent「%s」（引擎：%s）。当前权限为仅聊天 (talk_only)，一切操作受你监督。", owner.DisplayName, ag.DisplayName, ag.Engine),
+		Body:           introBody,
 		Meta: &MessageMeta{
-			Engine:    ag.Engine,
-			OwnerName: owner.DisplayName,
-			TokenCost: 42,
+			Engine:         ag.Engine,
+			ModelLabel:     ag.ModelLabel,
+			OwnerName:      owner.DisplayName,
+			TokenCost:      cost,
+			TokenEstimated: est,
+			ApprovalState:  "auto_intro",
+			TriggeredBy:    owner.ID,
+			TriggeredByName: owner.DisplayName,
 		},
 		CreatedAt: now,
 	})
-	s.appendAudit(ag.ID, owner.ID, "connect_agent", fmt.Sprintf("%s (%s)", ag.DisplayName, ag.Engine), now)
+	s.appendAuditLocked(ag.ID, owner.ID, "connect_agent", fmt.Sprintf("%s (%s/%s)", ag.DisplayName, ag.Engine, ag.PermissionLevel), now)
+	_ = s.persistLocked(now)
 	return ag, conv, nil
 }
 
-// CreateGroup creates a group (works with 0 friends for solo冷启动 or mixed friends+agents).
-func (s *Store) CreateGroup(ownerHumanID, title string, initialAgentIDs []string, now time.Time) (*Conversation, error) {
+func (s *Store) UpdateAgentSettings(
+	ownerHumanID, agentID string,
+	permLevel *adapters.PermissionLevel,
+	approvalMode *governance.ApprovalMode,
+	visibility *AgentVisibility,
+	allowFriendMention *bool,
+	allowFriendInvite *bool,
+	paused *bool,
+	presence *AgentPresence,
+	dailyLimit *int,
+	monthlyLimit *int,
+	confirmedEscalation bool,
+	now time.Time,
+) (*Agent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return nil, errors.New("仅 Agent 主人可修改设置")
+	}
+	if permLevel != nil && *permLevel != ag.PermissionLevel {
+		if err := ValidateEnginePermission(ag.Engine, *permLevel); err != nil {
+			return nil, err
+		}
+		if ag.PermissionLevel == adapters.PermTalkOnly && *permLevel != adapters.PermTalkOnly && !confirmedEscalation {
+			return nil, errors.New("从 talk_only 升档须主人二次确认")
+		}
+		prev := ag.PermissionLevel
+		ag.PermissionLevel = *permLevel
+		s.appendAuditLocked(ag.ID, ownerHumanID, "change_permission", fmt.Sprintf("%s -> %s", prev, ag.PermissionLevel), now)
+	}
+	if approvalMode != nil && *approvalMode != ag.ApprovalMode {
+		ag.ApprovalMode = *approvalMode
+		s.appendAuditLocked(ag.ID, ownerHumanID, "change_approval_mode", string(*approvalMode), now)
+	}
+	if visibility != nil {
+		ag.Visibility = *visibility
+	}
+	if allowFriendMention != nil {
+		ag.AllowFriendMention = *allowFriendMention
+	}
+	if allowFriendInvite != nil {
+		ag.AllowFriendInvite = *allowFriendInvite
+	}
+	if paused != nil && *paused != ag.Paused {
+		ag.Paused = *paused
+		s.appendAuditLocked(ag.ID, ownerHumanID, "toggle_pause", fmt.Sprintf("paused=%v", ag.Paused), now)
+	}
+	if presence != nil {
+		ag.Presence = *presence
+	}
+	if dailyLimit != nil && *dailyLimit >= 0 {
+		ag.Budget.DailyLimitTokens = *dailyLimit
+		if *dailyLimit == 0 || ag.Budget.DailyUsedTokens < *dailyLimit {
+			ag.Paused = false
+		}
+	}
+	if monthlyLimit != nil && *monthlyLimit >= 0 {
+		ag.Budget.MonthlyLimitTokens = *monthlyLimit
+	}
+	_ = s.persistLocked(now)
+	return ag, nil
+}
+
+func (s *Store) PauseAllOwnedAgents(ownerHumanID string, paused bool, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, ag := range s.Agents {
+		if ag.OwnerHumanID == ownerHumanID {
+			ag.Paused = paused
+			count++
+		}
+	}
+	s.appendAuditLocked(ownerHumanID, ownerHumanID, "pause_all_agents", fmt.Sprintf("paused=%v count=%d", paused, count), now)
+	_ = s.persistLocked(now)
+	return count
+}
+
+func (s *Store) SetLocalSecret(ownerHumanID, agentID, rawSecret string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return errors.New("仅 Agent 主人可配置本地密钥")
+	}
+	if rawSecret == "" {
+		delete(s.localSecrets, agentID)
+	} else {
+		s.localSecrets[agentID] = rawSecret
+	}
+	return nil
+}
+
+func (s *Store) GetLocalSecret(ownerHumanID, agentID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return ""
+	}
+	return s.localSecrets[agentID]
+}
+
+// Friendships (§2.3 & §4.2)
+
+func (s *Store) RequestFriend(fromHumanID, targetHandle, note string, now time.Time) (*Friendship, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Humans[fromHumanID] == nil {
+		return nil, errors.New("当前账号无效")
+	}
+	var target *Human
+	for _, h := range s.Humans {
+		if strings.EqualFold(h.Handle, strings.TrimSpace(targetHandle)) && h.Status == HumanActive {
+			target = h
+			break
+		}
+	}
+	if target == nil {
+		return nil, errors.New("未找到该 handle 的用户")
+	}
+	if target.ID == fromHumanID {
+		return nil, errors.New("不能添加自己为好友")
+	}
+	for _, f := range s.Friendships {
+		if (f.HumanA == fromHumanID && f.HumanB == target.ID) || (f.HumanA == target.ID && f.HumanB == fromHumanID) {
+			if f.Status == FriendBlocked {
+				return nil, errors.New("关系已屏蔽，无法申请")
+			}
+			if f.Status == FriendAccepted {
+				return nil, errors.New("你们已经是好友")
+			}
+			return nil, errors.New("已有待处理的好友申请")
+		}
+	}
+	f := Friendship{
+		HumanA:    fromHumanID,
+		HumanB:    target.ID,
+		Note:      strings.TrimSpace(note),
+		Status:    FriendPending,
+		CreatedAt: now,
+	}
+	s.Friendships = append(s.Friendships, f)
+	s.appendAuditLocked(target.ID, fromHumanID, "request_friend", target.Handle, now)
+	_ = s.persistLocked(now)
+	return &f, nil
+}
+
+func (s *Store) RespondFriendRequest(actorHumanID, requesterHumanID string, accept bool, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Friendships {
+		f := &s.Friendships[i]
+		if f.HumanA == requesterHumanID && f.HumanB == actorHumanID && f.Status == FriendPending {
+			if accept {
+				f.Status = FriendAccepted
+				s.appendAuditLocked(actorHumanID, actorHumanID, "accept_friend", requesterHumanID, now)
+			} else {
+				s.Friendships = append(s.Friendships[:i], s.Friendships[i+1:]...)
+				s.appendAuditLocked(actorHumanID, actorHumanID, "decline_friend", requesterHumanID, now)
+			}
+			_ = s.persistLocked(now)
+			return nil
+		}
+	}
+	return errors.New("未找到待处理的好友申请")
+}
+
+func (s *Store) BlockHuman(actorHumanID, targetHumanID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if actorHumanID == targetHumanID {
+		return errors.New("不能拉黑自己")
+	}
+	updated := false
+	for i := range s.Friendships {
+		f := &s.Friendships[i]
+		if (f.HumanA == actorHumanID && f.HumanB == targetHumanID) || (f.HumanA == targetHumanID && f.HumanB == actorHumanID) {
+			f.Status = FriendBlocked
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.Friendships = append(s.Friendships, Friendship{
+			HumanA: actorHumanID, HumanB: targetHumanID, Status: FriendBlocked, CreatedAt: now,
+		})
+	}
+	// If in same group, post system reminder to group owner without auto-kicking (§2.3)
+	for _, conv := range s.Conversations {
+		if conv.Type != ConvGroup {
+			continue
+		}
+		hasA, hasB := s.convInvolvesHumansLocked(conv, actorHumanID, targetHumanID)
+		if hasA && hasB {
+			s.Messages = append(s.Messages, Message{
+				ID:             newID("sys"),
+				ConversationID: conv.ID,
+				SenderType:     "system",
+				SenderID:       "system",
+				SenderLabel:    "系统提示",
+				Kind:           "system",
+				Body:           "群内存在已拉黑的成员或关联 Agent，请群主确认是否调整成员（系统不自动踢人）。",
+				CreatedAt:      now,
+			})
+		}
+	}
+	s.appendAuditLocked(actorHumanID, actorHumanID, "block_human", targetHumanID, now)
+	_ = s.persistLocked(now)
+	return nil
+}
+
+func (s *Store) convInvolvesHumansLocked(conv *Conversation, a, b string) (bool, bool) {
+	var hasA, hasB bool
+	for _, m := range conv.Members {
+		uid := m.MemberID
+		if m.MemberType == "agent" {
+			if ag := s.Agents[m.MemberID]; ag != nil {
+				uid = ag.OwnerHumanID
+			}
+		}
+		if uid == a {
+			hasA = true
+		}
+		if uid == b {
+			hasB = true
+		}
+	}
+	return hasA, hasB
+}
+
+func (s *Store) areFriendsLocked(a, b string) bool {
+	for _, f := range s.Friendships {
+		if f.Status == FriendAccepted && ((f.HumanA == a && f.HumanB == b) || (f.HumanA == b && f.HumanB == a)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) isBlockedLocked(a, b string) bool {
+	for _, f := range s.Friendships {
+		if f.Status == FriendBlocked && ((f.HumanA == a && f.HumanB == b) || (f.HumanA == b && f.HumanB == a)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) CanSeeAgentLocked(viewerHumanID string, ag *Agent) bool {
+	if ag == nil {
+		return false
+	}
+	if ag.OwnerHumanID == viewerHumanID {
+		return true
+	}
+	if s.isBlockedLocked(viewerHumanID, ag.OwnerHumanID) {
+		return false
+	}
+	switch ag.Visibility {
+	case VisSelf:
+		return false
+	case VisPublic:
+		return true
+	case VisFriends:
+		return s.areFriendsLocked(viewerHumanID, ag.OwnerHumanID)
+	default:
+		return false
+	}
+}
+
+// Conversations & Anti-spam (§2.4, §4.2, §4.3, §4.4, §7.5)
+
+func (s *Store) OpenHumanDM(actorHumanID, friendHumanID string, now time.Time) (*Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.areFriendsLocked(actorHumanID, friendHumanID) {
+		return nil, errors.New("仅可与已通过的好友开启单聊")
+	}
+	for _, c := range s.Conversations {
+		if c.Type == ConvDMHuman && len(c.Members) == 2 {
+			var matchA, matchB bool
+			for _, m := range c.Members {
+				if m.MemberType == "human" && m.MemberID == actorHumanID {
+					matchA = true
+				}
+				if m.MemberType == "human" && m.MemberID == friendHumanID {
+					matchB = true
+				}
+			}
+			if matchA && matchB {
+				return c, nil
+			}
+		}
+	}
+	friend := s.Humans[friendHumanID]
+	title := friend.DisplayName
+	conv := &Conversation{
+		ID:           newID("dmh"),
+		Type:         ConvDMHuman,
+		Title:        title,
+		OwnerHumanID: actorHumanID,
+		Members: []ConversationMember{
+			{MemberType: "human", MemberID: actorHumanID, Role: "member", JoinedAt: now},
+			{MemberType: "human", MemberID: friendHumanID, Role: "member", JoinedAt: now},
+		},
+		Settings:  ConversationSettings{CouncilEnabled: false, MaxAgentsPerOwner: 5, HourlyAgentLimit: 60},
+		CreatedAt: now,
+	}
+	s.Conversations[conv.ID] = conv
+	_ = s.persistLocked(now)
+	return conv, nil
+}
+
+func (s *Store) OpenAgentDM(actorHumanID, agentID string, now time.Time) (*Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || !s.CanSeeAgentLocked(actorHumanID, ag) {
+		return nil, errors.New("无权查看或私聊该 Agent")
+	}
+	for _, c := range s.Conversations {
+		if c.Type == ConvDMAgent {
+			var hasHuman, hasAgent bool
+			for _, m := range c.Members {
+				if m.MemberType == "human" && m.MemberID == actorHumanID {
+					hasHuman = true
+				}
+				if m.MemberType == "agent" && m.MemberID == agentID {
+					hasAgent = true
+				}
+			}
+			if hasHuman && hasAgent {
+				return c, nil
+			}
+		}
+	}
+	conv := &Conversation{
+		ID:           newID("dma"),
+		Type:         ConvDMAgent,
+		Title:        ag.AttributionName(),
+		OwnerHumanID: actorHumanID,
+		Members: []ConversationMember{
+			{MemberType: "human", MemberID: actorHumanID, Role: "owner", JoinedAt: now},
+			{MemberType: "agent", MemberID: agentID, Role: "member", JoinedAt: now},
+		},
+		Settings:  ConversationSettings{CouncilEnabled: true, MaxAgentsPerOwner: 5, HourlyAgentLimit: 60},
+		CreatedAt: now,
+	}
+	s.Conversations[conv.ID] = conv
+	_ = s.persistLocked(now)
+	return conv, nil
+}
+
+func (s *Store) CreateGroup(ownerHumanID, title string, initialAgentIDs []string, initialFriendIDs []string, now time.Time) (*Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Humans[ownerHumanID] == nil {
 		return nil, errors.New("无效的群主")
 	}
+	if strings.TrimSpace(title) == "" {
+		return nil, errors.New("群名称不能为空")
+	}
 	members := []ConversationMember{{MemberType: "human", MemberID: ownerHumanID, Role: "owner", JoinedAt: now}}
+	for _, fid := range initialFriendIDs {
+		if fid == ownerHumanID || !s.areFriendsLocked(ownerHumanID, fid) {
+			return nil, errors.New("仅可邀请已通过的好友加入群聊")
+		}
+		members = append(members, ConversationMember{MemberType: "human", MemberID: fid, Role: "member", JoinedAt: now})
+	}
+	if len(initialAgentIDs) > 5 {
+		return nil, errors.New("同一主人在单群内最多拉入 5 个 Agent")
+	}
 	for _, agID := range initialAgentIDs {
 		ag := s.Agents[agID]
 		if ag == nil || ag.OwnerHumanID != ownerHumanID {
-			return nil, errors.New("仅可直接拉入自己的 agent，好友 agent 须经对方主人确认")
+			return nil, errors.New("建群时仅可直接拉入自己的 Agent，好友 Agent 须经对方主人确认")
 		}
 		members = append(members, ConversationMember{MemberType: "agent", MemberID: agID, Role: "member", JoinedAt: now})
 	}
@@ -357,14 +819,227 @@ func (s *Store) CreateGroup(ownerHumanID, title string, initialAgentIDs []string
 		CreatedAt: now,
 	}
 	s.Conversations[conv.ID] = conv
-	s.appendAudit(conv.ID, ownerHumanID, "create_group", conv.Title, now)
+	s.Messages = append(s.Messages, Message{
+		ID:             newID("sys"),
+		ConversationID: conv.ID,
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统消息",
+		Kind:           "system",
+		Body:           fmt.Sprintf("群聊「%s」已建立 · 默认仅在 @ 或回复时触发 Agent", conv.Title),
+		CreatedAt:      now,
+	})
+	s.appendAuditLocked(conv.ID, ownerHumanID, "create_group", conv.Title, now)
+	_ = s.persistLocked(now)
 	return conv, nil
 }
 
-// DetermineTriggeredAgents enforces §4.3 anti-spam trigger rules.
+func (s *Store) InviteFriendToGroup(actorHumanID, convID, friendHumanID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	if conv == nil || conv.Type != ConvGroup {
+		return errors.New("群聊不存在")
+	}
+	if !s.areFriendsLocked(actorHumanID, friendHumanID) {
+		return errors.New("仅可邀请好友加入群聊")
+	}
+	for _, m := range conv.Members {
+		if m.MemberType == "human" && m.MemberID == friendHumanID {
+			return errors.New("好友已在群内")
+		}
+	}
+	conv.Members = append(conv.Members, ConversationMember{
+		MemberType: "human", MemberID: friendHumanID, Role: "member", JoinedAt: now,
+	})
+	friend := s.Humans[friendHumanID]
+	s.Messages = append(s.Messages, Message{
+		ID:             newID("sys"),
+		ConversationID: conv.ID,
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统消息",
+		Kind:           "system",
+		Body:           fmt.Sprintf("%s 加入了群聊", friend.DisplayName),
+		CreatedAt:      now,
+	})
+	s.appendAuditLocked(conv.ID, actorHumanID, "invite_human", friend.DisplayName, now)
+	_ = s.persistLocked(now)
+	return nil
+}
+
+// InviteAgentToGroup requires counterpart owner confirmation unless inviter owns the agent (§4.2).
+func (s *Store) InviteAgentToGroup(inviterHumanID, convID, agentID string, now time.Time) (*governance.ApprovalRequest, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	ag := s.Agents[agentID]
+	inviter := s.Humans[inviterHumanID]
+	if conv == nil || conv.Type != ConvGroup || ag == nil || inviter == nil {
+		return nil, false, errors.New("无效的群聊或 Agent")
+	}
+	if !s.CanSeeAgentLocked(inviterHumanID, ag) {
+		return nil, false, errors.New("无权邀请该 Agent")
+	}
+	for _, m := range conv.Members {
+		if m.MemberType == "agent" && m.MemberID == agentID {
+			return nil, false, errors.New("该 Agent 已在群内")
+		}
+		if m.MemberType == "human" && s.isBlockedLocked(m.MemberID, ag.OwnerHumanID) {
+			return nil, false, errors.New("群内存在与该 Agent 主人互相拉黑的成员")
+		}
+	}
+	maxPerOwner := conv.Settings.MaxAgentsPerOwner
+	if maxPerOwner <= 0 {
+		maxPerOwner = 5
+	}
+	ownerCount := 0
+	for _, m := range conv.Members {
+		if m.MemberType == "agent" {
+			if existing := s.Agents[m.MemberID]; existing != nil && existing.OwnerHumanID == ag.OwnerHumanID {
+				ownerCount++
+			}
+		}
+	}
+	if ownerCount >= maxPerOwner {
+		return nil, false, fmt.Errorf("同一主人在本群最多可放入 %d 个 Agent", maxPerOwner)
+	}
+	if len(conv.Members) >= 100 {
+		return nil, false, errors.New("群成员数已达 100 人上限")
+	}
+
+	if ag.OwnerHumanID == inviterHumanID {
+		conv.Members = append(conv.Members, ConversationMember{
+			MemberType: "agent", MemberID: agentID, Role: "member", JoinedAt: now,
+		})
+		s.Messages = append(s.Messages, Message{
+			ID:             newID("sys"),
+			ConversationID: conv.ID,
+			SenderType:     "system",
+			SenderID:       "system",
+			SenderLabel:    "系统消息",
+			Kind:           "system",
+			Body:           fmt.Sprintf("%s 将自己的「%s」拉入群聊", inviter.DisplayName, ag.AttributionName()),
+			CreatedAt:      now,
+		})
+		s.appendAuditLocked(conv.ID, inviterHumanID, "join_group_self_agent", ag.AttributionName(), now)
+		_ = s.persistLocked(now)
+		return nil, true, nil
+	}
+
+	if !ag.AllowFriendInvite {
+		return nil, false, errors.New("对方关闭了「允许好友邀请 Agent 进群」权限")
+	}
+	summary := fmt.Sprintf("%s 申请将「%s」拉入群聊「%s」", inviter.DisplayName, ag.AttributionName(), conv.Title)
+	req := governance.NewApprovalRequest(newID("apr"), ag.ID, ag.OwnerHumanID, inviterHumanID, summary, governance.ActionJoinGroup, 0, now)
+	s.Approvals = append(s.Approvals, req)
+	s.ApprovalMetas[req.ID] = ApprovalMeta{
+		Kind:           "join_group",
+		ConversationID: conv.ID,
+		TargetHumanID:  inviterHumanID,
+	}
+	s.Messages = append(s.Messages, Message{
+		ID:             newID("sys"),
+		ConversationID: conv.ID,
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统消息",
+		Kind:           "system",
+		Body:           fmt.Sprintf("已向 %s 发送入群确认卡片，等待同意让「%s」加入", ag.OwnerDisplayName, ag.DisplayName),
+		CreatedAt:      now,
+	})
+	s.appendAuditLocked(conv.ID, inviterHumanID, "request_agent_join_group", ag.AttributionName(), now)
+	_ = s.persistLocked(now)
+	return &req, false, nil
+}
+
+func (s *Store) KickGroupAgent(actorHumanID, convID, agentID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	ag := s.Agents[agentID]
+	if conv == nil || ag == nil {
+		return errors.New("会话或 Agent 不存在")
+	}
+	if conv.OwnerHumanID != actorHumanID && ag.OwnerHumanID != actorHumanID {
+		return errors.New("仅群主或 Agent 主人可移出该 Agent")
+	}
+	filtered := conv.Members[:0]
+	removed := false
+	for _, m := range conv.Members {
+		if m.MemberType == "agent" && m.MemberID == agentID {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	if !removed {
+		return errors.New("该 Agent 不在此群内")
+	}
+	conv.Members = filtered
+	s.Messages = append(s.Messages, Message{
+		ID:             newID("sys"),
+		ConversationID: conv.ID,
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统消息",
+		Kind:           "system",
+		Body:           fmt.Sprintf("「%s」已被移出群聊，即刻停止发言（历史消息保留署名）", ag.AttributionName()),
+		CreatedAt:      now,
+	})
+	s.appendAuditLocked(conv.ID, actorHumanID, "kick_agent", ag.AttributionName(), now)
+	_ = s.persistLocked(now)
+	return nil
+}
+
+func (s *Store) UpdateConversationSettings(
+	actorHumanID, convID string,
+	autoCollab, councilEnabled *bool,
+	maxAgentsPerOwner, hourlyLimit *int,
+	pinned, muted *bool,
+	now time.Time,
+) (*Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	if conv == nil {
+		return nil, errors.New("会话不存在")
+	}
+	if pinned != nil {
+		conv.Settings.Pinned = *pinned
+	}
+	if muted != nil {
+		conv.Settings.Muted = *muted
+	}
+	if autoCollab != nil || councilEnabled != nil || maxAgentsPerOwner != nil || hourlyLimit != nil {
+		if conv.OwnerHumanID != actorHumanID {
+			return nil, errors.New("仅群主可修改群协作与防刷屏设置")
+		}
+		if autoCollab != nil {
+			conv.Settings.AutoCollab = *autoCollab
+			s.appendAuditLocked(conv.ID, actorHumanID, "set_auto_collab", fmt.Sprintf("%v", *autoCollab), now)
+		}
+		if councilEnabled != nil {
+			conv.Settings.CouncilEnabled = *councilEnabled
+		}
+		if maxAgentsPerOwner != nil && *maxAgentsPerOwner > 0 {
+			conv.Settings.MaxAgentsPerOwner = *maxAgentsPerOwner
+		}
+		if hourlyLimit != nil && *hourlyLimit > 0 {
+			conv.Settings.HourlyAgentLimit = *hourlyLimit
+		}
+	}
+	_ = s.persistLocked(now)
+	return conv, nil
+}
+
 func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []string, replyToAgentID string, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.determineTriggeredLocked(convID, mentionedAgentIDs, replyToAgentID, now)
+}
+
+func (s *Store) determineTriggeredLocked(convID string, mentionedAgentIDs []string, replyToAgentID string, now time.Time) []string {
 	conv := s.Conversations[convID]
 	if conv == nil || conv.Frozen {
 		return nil
@@ -375,9 +1050,9 @@ func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []stri
 			memberAgents[m.MemberID] = true
 		}
 	}
-	// Check hourly agent cap & consecutive agent message cap (max 3 without human interjection)
 	hourlyCount := 0
 	consecutive := 0
+	countingConsecutive := true
 	for i := len(s.Messages) - 1; i >= 0; i-- {
 		m := s.Messages[i]
 		if m.ConversationID != convID {
@@ -386,10 +1061,12 @@ func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []stri
 		if now.Sub(m.CreatedAt) <= time.Hour && m.SenderType == "agent" {
 			hourlyCount++
 		}
-		if m.SenderType == "agent" {
-			consecutive++
-		} else if m.SenderType == "human" {
-			break
+		if countingConsecutive {
+			if m.SenderType == "agent" {
+				consecutive++
+			} else if m.SenderType == "human" {
+				countingConsecutive = false
+			}
 		}
 	}
 	if conv.Settings.HourlyAgentLimit > 0 && hourlyCount >= conv.Settings.HourlyAgentLimit {
@@ -398,31 +1075,36 @@ func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []stri
 
 	var triggered []string
 	seen := make(map[string]bool)
-	addCandidate := func(id string) {
+	addCandidate := func(id string, explicit bool) {
 		if seen[id] || !memberAgents[id] {
 			return
 		}
 		ag := s.Agents[id]
-		if ag == nil || ag.Paused || ag.Budget.Status().Paused {
+		if ag == nil || ag.Paused || ag.Budget.Status().Paused || ag.Presence == PresenceOffline {
 			return
 		}
-		if consecutive >= 3 && !containsStr(mentionedAgentIDs, id) {
+		if consecutive >= 3 && !explicit {
 			return
 		}
 		seen[id] = true
 		triggered = append(triggered, id)
 	}
 	for _, id := range mentionedAgentIDs {
-		addCandidate(id)
+		addCandidate(id, true)
 	}
 	if replyToAgentID != "" {
-		addCandidate(replyToAgentID)
+		addCandidate(replyToAgentID, true)
 	}
-	// When AutoCollab is off (§4.3 default), NEVER trigger unmentioned agents.
-	if len(triggered) == 0 && conv.Settings.AutoCollab {
+	// In direct 1-on-1 DM with an agent, human messages naturally address that agent;
+	// in groups, AutoCollab MUST be off by default (§4.3).
+	if len(triggered) == 0 && conv.Type == ConvDMAgent {
+		for id := range memberAgents {
+			addCandidate(id, true)
+		}
+	} else if len(triggered) == 0 && conv.Settings.AutoCollab {
 		for _, m := range conv.Members {
 			if m.MemberType == "agent" {
-				addCandidate(m.MemberID)
+				addCandidate(m.MemberID, false)
 				if len(triggered) >= 2 {
 					break
 				}
@@ -432,27 +1114,234 @@ func (s *Store) DetermineTriggeredAgents(convID string, mentionedAgentIDs []stri
 	return triggered
 }
 
-func containsStr(list []string, target string) bool {
-	for _, item := range list {
-		if item == target {
+func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, mentionIDs []string, now time.Time) (*Message, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	sender := s.Humans[senderHumanID]
+	if conv == nil || sender == nil || sender.Status != HumanActive {
+		return nil, nil, errors.New("会话或发送者无效")
+	}
+	if strings.TrimSpace(body) == "" {
+		return nil, nil, errors.New("消息不能为空")
+	}
+
+	// Enforce §4.3 AllowFriendMention & §7.5 Offline receipt
+	var filteredMentions []string
+	var offlineNames []string
+	for _, mid := range mentionIDs {
+		if ag := s.Agents[mid]; ag != nil {
+			if ag.OwnerHumanID != senderHumanID && !ag.AllowFriendMention {
+				s.Messages = append(s.Messages, Message{
+					ID:             newID("sys"),
+					ConversationID: convID,
+					SenderType:     "system",
+					SenderID:       "system",
+					SenderLabel:    "系统提示",
+					Kind:           "system",
+					Body:           fmt.Sprintf("%s 已关闭好友 @ 「%s」权限，本次未触发", ag.OwnerDisplayName, ag.DisplayName),
+					CreatedAt:      now,
+				})
+				continue
+			}
+			filteredMentions = append(filteredMentions, mid)
+			if ag.Presence == PresenceOffline {
+				offlineNames = append(offlineNames, ag.AttributionName())
+				s.OfflineQueues[ag.ID] = append(s.OfflineQueues[ag.ID], OfflineTask{
+					ID:             newID("off"),
+					ConversationID: convID,
+					Prompt:         strings.TrimSpace(body),
+					TriggeredBy:    senderHumanID,
+					CreatedAt:      now,
+				})
+			}
+		} else {
+			filteredMentions = append(filteredMentions, mid)
+		}
+	}
+
+	msg := Message{
+		ID:             newID("msg"),
+		ConversationID: convID,
+		SenderType:     "human",
+		SenderID:       sender.ID,
+		SenderLabel:    sender.DisplayName,
+		Kind:           "text",
+		Body:           strings.TrimSpace(body),
+		ReplyToID:      replyToID,
+		Mentions:       filteredMentions,
+		CreatedAt:      now,
+	}
+	s.Messages = append(s.Messages, msg)
+
+	if len(offlineNames) > 0 {
+		s.Messages = append(s.Messages, Message{
+			ID:             newID("sys"),
+			ConversationID: convID,
+			SenderType:     "system",
+			SenderID:       "system",
+			SenderLabel:    "系统回执",
+			Kind:           "system",
+			Body:           fmt.Sprintf("对方 agent 离线，已留言（%s），上线后由主人决定是否补答", strings.Join(offlineNames, "、")),
+			CreatedAt:      now,
+		})
+	}
+
+	var replyToAgentID string
+	if replyToID != "" {
+		for _, prev := range s.Messages {
+			if prev.ID == replyToID && prev.SenderType == "agent" {
+				replyToAgentID = prev.SenderID
+				break
+			}
+		}
+	}
+	triggered := s.determineTriggeredLocked(convID, filteredMentions, replyToAgentID, now)
+	_ = s.persistLocked(now)
+	return &msg, triggered, nil
+}
+
+func (s *Store) SendAgentMessage(
+	convID, agentID, triggeredByHumanID, body, replyToID string,
+	toolCalls []string,
+	tokenCost int,
+	tokenEstimated bool,
+	bypassEveryApproval bool,
+	now time.Time,
+) (*Message, *governance.ApprovalRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	ag := s.Agents[agentID]
+	if conv == nil || ag == nil {
+		return nil, nil, errors.New("会话或 Agent 不存在")
+	}
+	if conv.Frozen {
+		return nil, nil, errors.New("当前会话已冻结，Agent 不可发言")
+	}
+	if ag.Paused || ag.Budget.Status().Paused {
+		return nil, nil, errors.New("该 Agent 已暂停或超出预算")
+	}
+	if tokenCost <= 0 {
+		tokenCost, tokenEstimated = adapters.EstimateTokensFromText(body)
+	}
+	if ag.ApprovalMode == governance.ModeEvery && !bypassEveryApproval {
+		req := governance.NewApprovalRequest(
+			newID("apr"), ag.ID, ag.OwnerHumanID, triggeredByHumanID, body, governance.ActionOther, tokenCost, now,
+		)
+		s.Approvals = append(s.Approvals, req)
+		s.ApprovalMetas[req.ID] = ApprovalMeta{Kind: "agent_message", ConversationID: convID}
+		s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "queue_every_message", req.ID, now)
+		_ = s.persistLocked(now)
+		return nil, &req, nil
+	}
+
+	// §6.1: cross-human conversations strip file/command tools if talk_only or external humans present
+	var allowedTools, blockedTools []string
+	hasExternal := s.convHasExternalHumanLocked(conv, ag.OwnerHumanID)
+	for _, t := range toolCalls {
+		if ag.PermissionLevel == adapters.PermTalkOnly || hasExternal {
+			blockedTools = append(blockedTools, t)
+		} else {
+			allowedTools = append(allowedTools, t)
+		}
+	}
+
+	trigName := ""
+	if h := s.Humans[triggeredByHumanID]; h != nil {
+		trigName = h.DisplayName
+	}
+	msg := Message{
+		ID:             newID("msg"),
+		ConversationID: convID,
+		SenderType:     "agent",
+		SenderID:       ag.ID,
+		SenderLabel:    ag.AttributionName(),
+		Kind:           "text",
+		Body:           strings.TrimSpace(body),
+		ReplyToID:      replyToID,
+		Meta: &MessageMeta{
+			ToolCalls:       allowedTools,
+			BlockedTools:    blockedTools,
+			TokenCost:       tokenCost,
+			TokenEstimated:  tokenEstimated,
+			ApprovalState:   string(ag.ApprovalMode),
+			TriggeredBy:     triggeredByHumanID,
+			TriggeredByName: trigName,
+			Engine:          ag.Engine,
+			ModelLabel:      ag.ModelLabel,
+			OwnerName:       ag.OwnerDisplayName,
+		},
+		CreatedAt: now,
+	}
+	s.Messages = append(s.Messages, msg)
+
+	alert := ag.Budget.Consume(tokenCost, tokenEstimated)
+	if alert.Warn80 && !alert.Paused {
+		s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "budget_warn_80", alert.Reason, now)
+	}
+	if alert.Paused {
+		ag.Paused = true
+		s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "budget_paused_100", alert.Reason, now)
+		s.Messages = append(s.Messages, Message{
+			ID:             newID("sys"),
+			ConversationID: convID,
+			SenderType:     "system",
+			SenderID:       "system",
+			SenderLabel:    "预算护栏",
+			Kind:           "system",
+			Body:           fmt.Sprintf("「%s」%s", ag.AttributionName(), alert.Reason),
+			CreatedAt:      now,
+		})
+	}
+	_ = s.persistLocked(now)
+	return &msg, nil, nil
+}
+
+func (s *Store) convHasExternalHumanLocked(conv *Conversation, ownerHumanID string) bool {
+	for _, m := range conv.Members {
+		uid := m.MemberID
+		if m.MemberType == "agent" {
+			if ag := s.Agents[m.MemberID]; ag != nil {
+				uid = ag.OwnerHumanID
+			}
+		}
+		if uid != ownerHumanID {
 			return true
 		}
 	}
 	return false
 }
 
-// StartAgentAgentDM creates an agent-agent conversation with both owners attached as supervisors (§2.4 & §4.4).
-func (s *Store) StartAgentAgentDM(requesterHumanID, myAgentID, peerAgentID string, peerOwnerConfirmed bool, now time.Time) (*Conversation, error) {
+// Agent-Agent DM & Supervision (§2.4 & §4.4)
+
+func (s *Store) StartAgentAgentDM(requesterHumanID, myAgentID, peerAgentID string, peerOwnerConfirmed bool, now time.Time) (*Conversation, *governance.ApprovalRequest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a1 := s.Agents[myAgentID]
 	a2 := s.Agents[peerAgentID]
 	if a1 == nil || a2 == nil || a1.OwnerHumanID != requesterHumanID {
-		return nil, errors.New("无效的 Agent 参数")
+		return nil, nil, errors.New("无效的 Agent 参数")
 	}
 	if a2.OwnerHumanID != requesterHumanID && !peerOwnerConfirmed {
-		return nil, errors.New("需要对方主人确认后才能开启 Agent-Agent 单聊")
+		summary := fmt.Sprintf("%s 申请让「%s」与你的「%s」进行 Agent-Agent 私聊（双方主人实时监督）", s.Humans[requesterHumanID].DisplayName, a1.DisplayName, a2.DisplayName)
+		req := governance.NewApprovalRequest(newID("apr"), a2.ID, a2.OwnerHumanID, requesterHumanID, summary, governance.ActionSendExternal, 0, now)
+		s.Approvals = append(s.Approvals, req)
+		s.ApprovalMetas[req.ID] = ApprovalMeta{
+			Kind:          "agent_dm",
+			PeerAgentID:   a1.ID,
+			TargetHumanID: requesterHumanID,
+		}
+		s.appendAuditLocked(a2.ID, requesterHumanID, "request_agent_dm", fmt.Sprintf("%s <-> %s", a1.DisplayName, a2.DisplayName), now)
+		_ = s.persistLocked(now)
+		return nil, &req, nil
 	}
+	conv := s.createAgentAgentConvLocked(requesterHumanID, a1, a2, now)
+	_ = s.persistLocked(now)
+	return conv, nil, nil
+}
+
+func (s *Store) createAgentAgentConvLocked(requesterHumanID string, a1, a2 *Agent, now time.Time) *Conversation {
 	conv := &Conversation{
 		ID:           newID("aa"),
 		Type:         ConvDMAgentAgent,
@@ -467,11 +1356,47 @@ func (s *Store) StartAgentAgentDM(requesterHumanID, myAgentID, peerAgentID strin
 		CreatedAt: now,
 	}
 	s.Conversations[conv.ID] = conv
-	s.appendAudit(conv.ID, requesterHumanID, "start_agent_dm", conv.Title, now)
-	return conv, nil
+	s.Messages = append(s.Messages, Message{
+		ID:             newID("sys"),
+		ConversationID: conv.ID,
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "监督会话已建立",
+		Kind:           "system",
+		Body:           fmt.Sprintf("已挂载双方主人为监督者：%s、%s（可随时插话或一键叫停）", a1.OwnerDisplayName, a2.OwnerDisplayName),
+		CreatedAt:      now,
+	})
+	s.appendAuditLocked(conv.ID, requesterHumanID, "start_agent_dm", conv.Title, now)
+	return conv
 }
 
-// FreezeConversation enforces immediate stop of an Agent-Agent DM or group by supervisor (§4.4).
+func (s *Store) SupervisorInterject(convID, supervisorHumanID, body string, now time.Time) (*Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	sup := s.Humans[supervisorHumanID]
+	if conv == nil || sup == nil {
+		return nil, errors.New("会话或监督者无效")
+	}
+	if conv.OwnerHumanID != supervisorHumanID && !containsStr(conv.Supervisors, supervisorHumanID) {
+		return nil, errors.New("仅监督者可发送主人插话")
+	}
+	msg := Message{
+		ID:             newID("sys"),
+		ConversationID: convID,
+		SenderType:     "system",
+		SenderID:       sup.ID,
+		SenderLabel:    "主人插话",
+		Kind:           "system",
+		Body:           fmt.Sprintf("主人插话（%s）：%s", sup.DisplayName, strings.TrimSpace(body)),
+		CreatedAt:      now,
+	}
+	s.Messages = append(s.Messages, msg)
+	s.appendAuditLocked(convID, supervisorHumanID, "supervisor_interject", msg.Body, now)
+	_ = s.persistLocked(now)
+	return &msg, nil
+}
+
 func (s *Store) FreezeConversation(convID, supervisorHumanID string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -483,6 +1408,10 @@ func (s *Store) FreezeConversation(convID, supervisorHumanID string, now time.Ti
 		return errors.New("仅监督者或群主可执行叫停冻结")
 	}
 	conv.Frozen = true
+	supName := supervisorHumanID
+	if h := s.Humans[supervisorHumanID]; h != nil {
+		supName = h.DisplayName
+	}
 	s.Messages = append(s.Messages, Message{
 		ID:             newID("sys"),
 		ConversationID: convID,
@@ -490,19 +1419,187 @@ func (s *Store) FreezeConversation(convID, supervisorHumanID string, now time.Ti
 		SenderID:       "system",
 		SenderLabel:    "系统消息",
 		Kind:           "system",
-		Body:           fmt.Sprintf("监督者已叫停并冻结本会话（%s），所有 Agent 立即停止发言。", supervisorHumanID),
+		Body:           fmt.Sprintf("监督者「%s」已叫停并冻结本会话，所有 Agent 立即停止发言。", supName),
 		CreatedAt:      now,
 	})
-	s.appendAudit(convID, supervisorHumanID, "freeze_conversation", conv.Title, now)
+	s.appendAuditLocked(convID, supervisorHumanID, "freeze_conversation", conv.Title, now)
+	_ = s.persistLocked(now)
 	return nil
 }
 
-// PostMoment creates a strictly friends-only moment; agent moments remain invisible until approved (§4.5).
-func (s *Store) PostMoment(authorType, authorID, body string, now time.Time) (*Moment, *governance.ApprovalRequest, error) {
+// Approvals & PreAuthorizations (§6.2 & §6.3)
+
+func (s *Store) GrantPreAuth(ownerHumanID, agentID, scope string, durationHours int, now time.Time) (*governance.PreAuthorization, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.TrimSpace(body) == "" {
-		return nil, nil, errors.New("动态内容不能为空")
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return nil, errors.New("仅 Agent 主人可授予预授权")
+	}
+	var exp *time.Time
+	if durationHours > 0 {
+		t := now.Add(time.Duration(durationHours) * time.Hour)
+		exp = &t
+	}
+	pa := governance.PreAuthorization{
+		ID:           newID("pa"),
+		AgentID:      agentID,
+		OwnerHumanID: ownerHumanID,
+		Scope:        scope,
+		ExpiresAt:    exp,
+		CreatedAt:    now,
+	}
+	s.PreAuths = append(s.PreAuths, pa)
+	s.appendAuditLocked(agentID, ownerHumanID, "grant_preauth", scope, now)
+	_ = s.persistLocked(now)
+	return &pa, nil
+}
+
+func (s *Store) RevokePreAuth(ownerHumanID, preAuthID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.PreAuths {
+		if s.PreAuths[i].ID == preAuthID {
+			if err := s.PreAuths[i].Revoke(ownerHumanID, now); err != nil {
+				return err
+			}
+			s.appendAuditLocked(s.PreAuths[i].AgentID, ownerHumanID, "revoke_preauth", s.PreAuths[i].Scope, now)
+			_ = s.persistLocked(now)
+			return nil
+		}
+	}
+	return errors.New("未找到预授权记录")
+}
+
+func (s *Store) ResolveApproval(actorHumanID, approvalID string, approve bool, editedSummary string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var req *governance.ApprovalRequest
+	for i := range s.Approvals {
+		if s.Approvals[i].ID == approvalID {
+			req = &s.Approvals[i]
+			break
+		}
+	}
+	if req == nil {
+		return errors.New("未找到该审批卡")
+	}
+	if err := req.Resolve(actorHumanID, approve, editedSummary, now); err != nil {
+		return err
+	}
+	meta := s.ApprovalMetas[req.ID]
+	ag := s.Agents[req.AgentID]
+
+	switch meta.Kind {
+	case "post_moment":
+		for i := range s.Moments {
+			if s.Moments[i].ApprovalID == req.ID {
+				if approve {
+					if strings.TrimSpace(editedSummary) != "" {
+						s.Moments[i].Body = strings.TrimSpace(editedSummary)
+					}
+					s.Moments[i].Visible = true
+				}
+				break
+			}
+		}
+	case "moment_comment":
+		for i := range s.Moments {
+			if s.Moments[i].ID == meta.MomentID {
+				for j := range s.Moments[i].Comments {
+					if s.Moments[i].Comments[j].ID == meta.CommentID {
+						if approve {
+							if strings.TrimSpace(editedSummary) != "" {
+								s.Moments[i].Comments[j].Body = strings.TrimSpace(editedSummary)
+							}
+							s.Moments[i].Comments[j].Approved = true
+						}
+						break
+					}
+				}
+			}
+		}
+	case "join_group":
+		if conv := s.Conversations[meta.ConversationID]; conv != nil && ag != nil {
+			if approve {
+				conv.Members = append(conv.Members, ConversationMember{
+					MemberType: "agent", MemberID: ag.ID, Role: "member", JoinedAt: now,
+				})
+				s.Messages = append(s.Messages, Message{
+					ID:             newID("sys"),
+					ConversationID: conv.ID,
+					SenderType:     "system",
+					SenderID:       "system",
+					SenderLabel:    "系统消息",
+					Kind:           "system",
+					Body:           fmt.Sprintf("%s 确认将「%s」加入群聊", ag.OwnerDisplayName, ag.AttributionName()),
+					CreatedAt:      now,
+				})
+			} else {
+				s.Messages = append(s.Messages, Message{
+					ID:             newID("sys"),
+					ConversationID: conv.ID,
+					SenderType:     "system",
+					SenderID:       "system",
+					SenderLabel:    "系统消息",
+					Kind:           "system",
+					Body:           fmt.Sprintf("对方未同意将「%s」加入群聊", ag.AttributionName()),
+					CreatedAt:      now,
+				})
+			}
+		}
+	case "agent_dm":
+		if approve && ag != nil {
+			if peer := s.Agents[meta.PeerAgentID]; peer != nil {
+				s.createAgentAgentConvLocked(meta.TargetHumanID, peer, ag, now)
+			}
+		}
+	case "agent_message":
+		if approve && ag != nil && meta.ConversationID != "" {
+			body := req.PayloadSummary
+			cost, est := adapters.EstimateTokensFromText(body)
+			s.Messages = append(s.Messages, Message{
+				ID:             newID("msg"),
+				ConversationID: meta.ConversationID,
+				SenderType:     "agent",
+				SenderID:       ag.ID,
+				SenderLabel:    ag.AttributionName(),
+				Kind:           "text",
+				Body:           body,
+				Meta: &MessageMeta{
+					TokenCost:      cost,
+					TokenEstimated: est,
+					ApprovalID:     req.ID,
+					ApprovalState:  "approved",
+					Engine:         ag.Engine,
+					ModelLabel:     ag.ModelLabel,
+					OwnerName:      ag.OwnerDisplayName,
+				},
+				CreatedAt: now,
+			})
+			ag.Budget.Consume(cost, est)
+		}
+	}
+
+	actionName := "approve_request"
+	if !approve {
+		actionName = "reject_request"
+	}
+	s.appendAuditLocked(req.AgentID, actorHumanID, actionName, fmt.Sprintf("%s (%s)", req.ActionType, req.ID), now)
+	_ = s.persistLocked(now)
+	return nil
+}
+
+// Moments (§2.8, §4.5, §9.1.6)
+
+func (s *Store) PostMomentWithMedia(authorType, authorID, body string, media []string, now time.Time) (*Moment, *governance.ApprovalRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(body) == "" && len(media) == 0 {
+		return nil, nil, errors.New("动态内容与图片不能同时为空")
+	}
+	if len(media) > 9 {
+		return nil, nil, errors.New("动态最多上传 9 张图片")
 	}
 	if authorType == "human" {
 		if s.Humans[authorID] == nil {
@@ -510,16 +1607,17 @@ func (s *Store) PostMoment(authorType, authorID, body string, now time.Time) (*M
 		}
 		m := Moment{
 			ID: newID("mom"), AuthorType: "human", AuthorID: authorID,
-			Body: strings.TrimSpace(body), Visibility: "friends", Visible: true, CreatedAt: now,
+			Body: strings.TrimSpace(body), Media: media, Visibility: "friends", Visible: true, CreatedAt: now,
 		}
 		s.Moments = append(s.Moments, m)
+		s.appendAuditLocked(m.ID, authorID, "post_moment_human", m.ID, now)
+		_ = s.persistLocked(now)
 		return &m, nil, nil
 	}
 	ag := s.Agents[authorID]
 	if ag == nil {
 		return nil, nil, errors.New("Agent 不存在")
 	}
-	// Check if owner granted revocable pre-authorization for moments:auto (§4.5 & §6.3)
 	preAuthorized := false
 	if ag.ApprovalMode == governance.ModeAuto {
 		for i := range s.PreAuths {
@@ -532,24 +1630,130 @@ func (s *Store) PostMoment(authorType, authorID, body string, now time.Time) (*M
 	if preAuthorized {
 		m := Moment{
 			ID: newID("mom"), AuthorType: "agent", AuthorID: ag.ID,
-			Body: strings.TrimSpace(body), Visibility: "friends", ApprovalID: "preauth", Visible: true, CreatedAt: now,
+			Body: strings.TrimSpace(body), Media: media, Visibility: "friends", ApprovalID: "preauth", Visible: true, CreatedAt: now,
 		}
 		s.Moments = append(s.Moments, m)
-		s.appendAudit(ag.ID, ag.OwnerHumanID, "post_moment_preauth", m.ID, now)
+		s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "post_moment_preauth", m.ID, now)
+		_ = s.persistLocked(now)
 		return &m, nil, nil
 	}
 	req := governance.NewApprovalRequest(newID("apr"), ag.ID, ag.OwnerHumanID, ag.OwnerHumanID, body, governance.ActionPostMoment, 240, now)
 	s.Approvals = append(s.Approvals, req)
+	s.ApprovalMetas[req.ID] = ApprovalMeta{Kind: "post_moment", Media: media}
 	m := Moment{
 		ID: newID("mom"), AuthorType: "agent", AuthorID: ag.ID,
-		Body: strings.TrimSpace(body), Visibility: "friends", ApprovalID: req.ID, Visible: false, CreatedAt: now,
+		Body: strings.TrimSpace(body), Media: media, Visibility: "friends", ApprovalID: req.ID, Visible: false, CreatedAt: now,
 	}
 	s.Moments = append(s.Moments, m)
-	s.appendAudit(ag.ID, ag.OwnerHumanID, "queue_moment_approval", req.ID, now)
+	s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "queue_moment_approval", req.ID, now)
+	_ = s.persistLocked(now)
 	return &m, &req, nil
 }
 
-func (s *Store) VisibleFriendMoments(viewerHumanID string) []Moment {
+func (s *Store) ToggleMomentLike(humanID, momentID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Humans[humanID] == nil {
+		return errors.New("账号无效")
+	}
+	for i := range s.Moments {
+		if s.Moments[i].ID == momentID {
+			likes := s.Moments[i].Likes
+			for idx, id := range likes {
+				if id == humanID {
+					s.Moments[i].Likes = append(likes[:idx], likes[idx+1:]...)
+					_ = s.persistLocked(now)
+					return nil
+				}
+			}
+			s.Moments[i].Likes = append(likes, humanID)
+			_ = s.persistLocked(now)
+			return nil
+		}
+	}
+	return errors.New("动态不存在")
+}
+
+func (s *Store) AddMomentComment(authorType, authorID, momentID, body string, now time.Time) (*governance.ApprovalRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(body) == "" {
+		return nil, errors.New("评论不能为空")
+	}
+	var target *Moment
+	for i := range s.Moments {
+		if s.Moments[i].ID == momentID {
+			target = &s.Moments[i]
+			break
+		}
+	}
+	if target == nil || !target.Visible {
+		return nil, errors.New("动态不存在或尚不可见")
+	}
+	if authorType == "human" {
+		h := s.Humans[authorID]
+		if h == nil {
+			return nil, errors.New("评论者无效")
+		}
+		target.Comments = append(target.Comments, MomentComment{
+			ID: newID("cmt"), AuthorType: "human", AuthorID: h.ID, AuthorName: h.DisplayName,
+			Body: strings.TrimSpace(body), Approved: true, CreatedAt: now,
+		})
+		_ = s.persistLocked(now)
+		return nil, nil
+	}
+	ag := s.Agents[authorID]
+	if ag == nil {
+		return nil, errors.New("Agent 不存在")
+	}
+	ms := s.MomentSettings[ag.OwnerHumanID]
+	if ms != nil && !ms.AllowAgentComment {
+		return nil, errors.New("主人已在朋友圈设置中关闭 Agent 评论权限")
+	}
+	cmtID := newID("cmt")
+	approved := ag.ApprovalMode == governance.ModeAuto
+	target.Comments = append(target.Comments, MomentComment{
+		ID: cmtID, AuthorType: "agent", AuthorID: ag.ID, AuthorName: ag.AttributionName(),
+		Body: strings.TrimSpace(body), Approved: approved, CreatedAt: now,
+	})
+	if approved {
+		s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "moment_comment_auto", cmtID, now)
+		_ = s.persistLocked(now)
+		return nil, nil
+	}
+	req := governance.NewApprovalRequest(newID("apr"), ag.ID, ag.OwnerHumanID, ag.OwnerHumanID, body, governance.ActionPublish, 120, now)
+	s.Approvals = append(s.Approvals, req)
+	s.ApprovalMetas[req.ID] = ApprovalMeta{Kind: "moment_comment", MomentID: momentID, CommentID: cmtID}
+	s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "queue_moment_comment", req.ID, now)
+	_ = s.persistLocked(now)
+	return &req, nil
+}
+
+func (s *Store) UpdateHumanMomentSettings(humanID, window string, blockedViewerIDs []string, allowAgentComment bool, signature string, now time.Time) (*HumanMomentSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Humans[humanID] == nil {
+		return nil, errors.New("账号无效")
+	}
+	switch window {
+	case "3d", "1m", "6m", "all":
+	default:
+		window = "all"
+	}
+	ms := &HumanMomentSettings{
+		Window:            window,
+		BlockedViewerIDs:  uniqueStrings(blockedViewerIDs),
+		AllowAgentComment: allowAgentComment,
+		Signature:         strings.TrimSpace(signature),
+		CoverStyle:        "1",
+	}
+	s.MomentSettings[humanID] = ms
+	s.appendAuditLocked(humanID, humanID, "update_moment_settings", window, now)
+	_ = s.persistLocked(now)
+	return ms, nil
+}
+
+func (s *Store) VisibleFriendMoments(viewerHumanID string, now time.Time) []Moment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Moment
@@ -558,28 +1762,127 @@ func (s *Store) VisibleFriendMoments(viewerHumanID string) []Moment {
 		if !m.Visible {
 			continue
 		}
-		if m.AuthorType == "human" && (m.AuthorID == viewerHumanID || s.areFriendsLocked(viewerHumanID, m.AuthorID)) {
-			out = append(out, m)
-		} else if m.AuthorType == "agent" {
-			ag := s.Agents[m.AuthorID]
-			if ag != nil && (ag.OwnerHumanID == viewerHumanID || s.areFriendsLocked(viewerHumanID, ag.OwnerHumanID)) {
-				out = append(out, m)
+		var ownerID string
+		if m.AuthorType == "human" {
+			ownerID = m.AuthorID
+		} else if ag := s.Agents[m.AuthorID]; ag != nil {
+			ownerID = ag.OwnerHumanID
+		}
+		if ownerID == "" {
+			continue
+		}
+		if ownerID != viewerHumanID {
+			if !s.areFriendsLocked(viewerHumanID, ownerID) || s.isBlockedLocked(viewerHumanID, ownerID) {
+				continue
+			}
+			if ms := s.MomentSettings[ownerID]; ms != nil {
+				if containsStr(ms.BlockedViewerIDs, viewerHumanID) {
+					continue
+				}
+				switch ms.Window {
+				case "3d":
+					if now.Sub(m.CreatedAt) > 72*time.Hour {
+						continue
+					}
+				case "1m":
+					if now.Sub(m.CreatedAt) > 30*24*time.Hour {
+						continue
+					}
+				case "6m":
+					if now.Sub(m.CreatedAt) > 180*24*time.Hour {
+						continue
+					}
+				}
 			}
 		}
+		// Only include approved comments in external copy
+		filtered := m
+		filtered.Comments = nil
+		for _, c := range m.Comments {
+			if c.Approved || c.AuthorID == viewerHumanID {
+				filtered.Comments = append(filtered.Comments, c)
+			} else if c.AuthorType == "agent" {
+				if ag := s.Agents[c.AuthorID]; ag != nil && ag.OwnerHumanID == viewerHumanID {
+					filtered.Comments = append(filtered.Comments, c)
+				}
+			}
+		}
+		out = append(out, filtered)
 	}
 	return out
 }
 
-func (s *Store) areFriendsLocked(a, b string) bool {
-	for _, f := range s.Friendships {
-		if f.Status == FriendAccepted && ((f.HumanA == a && f.HumanB == b) || (f.HumanA == b && f.HumanB == a)) {
-			return true
+// Export & Tombstone Account Deletion (§2.1 & §9.2.3)
+
+func (s *Store) ExportUserData(humanID string, now time.Time) (jsonStr string, mdStr string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Humans[humanID]
+	if h == nil {
+		return "", "", errors.New("账号不存在")
+	}
+	var myAgents []Agent
+	for _, ag := range s.Agents {
+		if ag.OwnerHumanID == humanID {
+			myAgents = append(myAgents, *ag)
 		}
 	}
-	return false
+	var myMsgs []Message
+	for _, msg := range s.Messages {
+		if msg.SenderID == humanID {
+			myMsgs = append(myMsgs, msg)
+		} else if ag := s.Agents[msg.SenderID]; ag != nil && ag.OwnerHumanID == humanID {
+			myMsgs = append(myMsgs, msg)
+		}
+	}
+	var myCouncils []*deliberation.CouncilSession
+	for _, c := range s.Councils {
+		if c.InitiatorHumanID == humanID {
+			myCouncils = append(myCouncils, c)
+		}
+	}
+	var myMoments []Moment
+	for _, m := range s.Moments {
+		if m.AuthorID == humanID {
+			myMoments = append(myMoments, m)
+		} else if ag := s.Agents[m.AuthorID]; ag != nil && ag.OwnerHumanID == humanID {
+			myMoments = append(myMoments, m)
+		}
+	}
+	bundle := map[string]any{
+		"exported_at": now.UTC().Format(time.RFC3339),
+		"human":       h,
+		"agents":      myAgents,
+		"messages":    myMsgs,
+		"councils":    myCouncils,
+		"moments":     myMoments,
+		"audit_log":   s.AuditLog,
+	}
+	jb, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return "", "", err
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# Council Social 数据导出 · %s (%s)\n\n", h.DisplayName, h.Handle))
+	sb.WriteString(fmt.Sprintf("- 导出时间：%s\n- 我的 Agent 数：%d\n- 参与消息数：%d\n- 发起议事数：%d\n- 动态条数：%d\n\n",
+		now.UTC().Format(time.RFC3339), len(myAgents), len(myMsgs), len(myCouncils), len(myMoments)))
+	sb.WriteString("## 我的 Agent\n")
+	for _, ag := range myAgents {
+		sb.WriteString(fmt.Sprintf("- %s（%s · 权限 %s · 今日消耗 %d tokens）\n", ag.AttributionName(), ag.Engine, ag.PermissionLevel, ag.Budget.DailyUsedTokens))
+	}
+	sb.WriteString("\n## 议事归档\n")
+	for _, c := range myCouncils {
+		sb.WriteString(fmt.Sprintf("- [%s] %s（阶段：%s）结论：%s\n", c.GoalType, c.Topic, c.Phase, c.Conclusion))
+	}
+	sb.WriteString("\n## 最近消息\n")
+	for _, msg := range myMsgs {
+		sb.WriteString(fmt.Sprintf("- [%s] %s: %s\n", msg.CreatedAt.Format("2006-01-02 15:04"), msg.SenderLabel, msg.Body))
+	}
+	s.appendAuditLocked(humanID, humanID, "export_user_data", "json+markdown", now)
+	_ = s.persistLocked(now)
+	return string(jb), sb.String(), nil
 }
 
-// DeleteAccount tombstones the human and offlines all owned agents while preserving audit & attribution (§2.1 & §9.2).
 func (s *Store) DeleteAccount(humanID string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -599,10 +1902,24 @@ func (s *Store) DeleteAccount(humanID string, now time.Time) error {
 	for i := range s.Messages {
 		if s.Messages[i].SenderType == "human" && s.Messages[i].SenderID == humanID {
 			s.Messages[i].SenderLabel = "已注销用户（墓碑署名）"
+		} else if s.Messages[i].SenderType == "agent" {
+			if ag := s.Agents[s.Messages[i].SenderID]; ag != nil && ag.OwnerHumanID == humanID {
+				s.Messages[i].SenderLabel = fmt.Sprintf("%s · 已注销用户 的 agent（墓碑署名）", ag.DisplayName)
+			}
 		}
 	}
-	s.appendAudit(humanID, humanID, "delete_account_tombstone", "cascaded agents offlined", now)
+	s.appendAuditLocked(humanID, humanID, "delete_account_tombstone", "cascaded agents offlined", now)
+	_ = s.persistLocked(now)
 	return nil
+}
+
+func containsStr(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func uniqueStrings(items []string) []string {

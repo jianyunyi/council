@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
-import { UserCheck, PlusCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Sun, Moon } from 'lucide-react';
+import { api } from './api';
+import { t } from './i18n/zh-CN';
+import type { SocialState } from './types';
 import {
   BookFlipIcon,
   GlobeSpinIcon,
@@ -7,117 +10,232 @@ import {
   MatrixScanIcon,
   PhotoWipeIcon,
 } from './components/CodexAnimatedIcons';
+import { AvatarOrb } from './components/AvatarOrb';
+import { ColdStartGate } from './components/ColdStartGate';
+import { AgentOnboardingModal } from './components/AgentOnboardingModal';
+import { MessagesView } from './components/MessagesView';
+import { ContactsView } from './components/ContactsView';
+import { MomentsView } from './components/MomentsView';
+import { SupervisionView } from './components/SupervisionView';
+import { CouncilView } from './components/CouncilView';
+import { MeView } from './components/MeView';
 
-type SocialTab = 'messages' | 'contacts' | 'moments' | 'supervision' | 'me' | 'council' | 'wizard';
+type SocialTab = 'messages' | 'contacts' | 'moments' | 'supervision' | 'council' | 'me';
 
 export const App: React.FC = () => {
+  const [state, setState] = useState<SocialState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
   const [tab, setTab] = useState<SocialTab>('messages');
-  const [dark, setDark] = useState(true);
+  const [activeConvId, setActiveConvId] = useState('');
+  const [activeCouncilId, setActiveCouncilId] = useState('');
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [dark, setDark] = useState(false);
 
-  const toggleTheme = () => {
-    setDark((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle('dark', next);
-      return next;
-    });
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+  }, [dark]);
+
+  const refreshState = async () => {
+    try {
+      const s = await api.getState();
+      setState(s);
+      if (s.conversations?.length > 0) {
+        setActiveConvId((prev) => prev || s.conversations[0].id);
+      }
+      setLoadErr('');
+    } catch (e: unknown) {
+      setLoadErr(e instanceof Error ? e.message : '无法连接本地社交守护进程 (sociald)');
+    } finally {
+      setLoading(false);
+    }
   };
 
+  useEffect(() => {
+    refreshState();
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="h-screen grid place-items-center bg-[var(--stage)] text-[var(--muted)] text-[13px]">
+        正在启动 Council Social…
+      </div>
+    );
+  }
+
+  if (loadErr || !state) {
+    return (
+      <div className="h-screen grid place-items-center bg-[var(--stage)] p-6">
+        <div className="max-w-md p-6 rounded-2xl bg-[var(--surface)] border border-[var(--line)] space-y-3 text-center">
+          <div className="text-[16px] font-bold">连接本地社交引擎失败</div>
+          <p className="text-[12.5px] text-[var(--muted)]">{loadErr}</p>
+          <button
+            type="button"
+            onClick={refreshState}
+            className="h-9 px-5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
+          >
+            重新连接
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!state.current_human) {
+    return (
+      <ColdStartGate
+        onComplete={(next, openWizard) => {
+          setState(next);
+          if (openWizard) setShowOnboarding(true);
+          if (next.conversations.length > 0) setActiveConvId(next.conversations[0].id);
+        }}
+      />
+    );
+  }
+
+  const pendingApprovals = (state.approvals || []).filter((a) => a.request.status === 'pending').length;
+  const pendingFriends = (state.incoming_friends || []).length;
+
   return (
-    <div className="h-dvh flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)] p-2 gap-2">
-      <header className="h-14 rounded-[20px] bg-[var(--sidebar-surface)] border border-[var(--border-hairline)] px-4 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 font-bold">
-          <span className="w-7 h-7 rounded-lg bg-teal-500 text-zinc-950 grid place-items-center text-sm font-extrabold">C</span>
-          <span>Council Social</span>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-500/15 text-teal-600 dark:text-[#00C29F]">
-            dev.council.social
-          </span>
+    <div className="h-screen flex p-3 gap-3 bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+      {/* Slim Minimal Editorial Rail with Iconists Codex Monochrome Animated Icons */}
+      <aside
+        aria-label="主导航"
+        className="w-[64px] shrink-0 rounded-[22px] bg-[var(--surface)] py-3.5 px-2 flex flex-col items-center justify-between"
+      >
+        <div className="flex flex-col items-center gap-[18px]">
+          <div className="w-[34px] h-[34px] rounded-[11px] bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center font-extrabold text-[15px]">
+            C
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
+            {([
+              ['messages', LinesFlowIcon, t.nav.messages, 0],
+              ['contacts', GlobeSpinIcon, t.nav.contacts, pendingFriends],
+              ['moments', PhotoWipeIcon, t.nav.moments, 0],
+              ['supervision', MatrixScanIcon, t.nav.supervision, pendingApprovals],
+              ['council', BookFlipIcon, t.nav.council, 0],
+            ] as const).map(([id, Icon, label, badgeCount]) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={label}
+                  onClick={() => setTab(id)}
+                  className={`group relative w-11 h-11 rounded-[14px] grid place-items-center transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--fill-2)] text-[var(--text)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--fill-1)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {badgeCount > 0 && (
+                    <span
+                      className={`absolute top-2 right-2 w-[7px] h-[7px] rounded-full border-2 border-[var(--surface)] ${
+                        id === 'supervision' ? 'bg-[var(--red)]' : 'bg-[var(--green)]'
+                      }`}
+                    />
+                  )}
+                  <Icon size={18} active={active} />
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <nav className="flex items-center gap-1 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.05]">
-          {([
-            ['messages', '消息'],
-            ['contacts', '通讯录'],
-            ['moments', '动态'],
-            ['supervision', '监督台'],
-            ['council', '议事厅'],
-            ['wizard', '接入向导'],
-            ['me', '我'],
-          ] as [SocialTab, string][]).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                tab === id
-                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] border border-[var(--border-hairline)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            title={t.theme.toggle}
+            onClick={() => setDark((d) => !d)}
+            className="w-11 h-11 rounded-[14px] grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-1)] hover:text-[var(--text)] cursor-pointer"
+          >
+            {dark ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-hairline)] bg-[var(--surface-panel)] cursor-pointer"
-        >
-          {dark ? '切换浅色' : '切换深色'}
-        </button>
-      </header>
+          <button
+            type="button"
+            title={`${state.current_human.display_name}（${t.nav.me}）`}
+            onClick={() => setTab('me')}
+            className={`w-11 h-11 rounded-[14px] grid place-items-center cursor-pointer ${
+              tab === 'me' ? 'bg-[var(--fill-2)]' : 'hover:bg-[var(--fill-1)]'
+            }`}
+          >
+            <AvatarOrb
+              type="human"
+              name={state.current_human.display_name}
+              avatar={state.current_human.avatar || '3'}
+              size={30}
+            />
+          </button>
+        </div>
+      </aside>
 
-      <div className="flex-1 min-h-0 flex gap-2">
-        <aside className="w-16 rounded-[20px] bg-[var(--sidebar-surface)] border border-[var(--border-hairline)] py-3 flex flex-col items-center justify-between shrink-0">
-          <div className="flex flex-col items-center gap-2">
-            {([
-              ['messages', LinesFlowIcon, '消息'],
-              ['contacts', GlobeSpinIcon, '通讯录'],
-              ['moments', PhotoWipeIcon, '动态'],
-              ['supervision', MatrixScanIcon, '监督台'],
-              ['council', BookFlipIcon, '议事'],
-            ] as const).map(([id, Icon, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`group w-12 py-2 rounded-xl flex flex-col items-center gap-1 text-[10px] font-semibold cursor-pointer transition-colors ${
-                  tab === id ? 'bg-teal-500/15 text-teal-600 dark:text-[#00C29F]' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <Icon size={18} active={tab === id} />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
+      {/* Main View Stage */}
+      {tab === 'messages' && (
+        <MessagesView
+          state={state}
+          activeConvId={activeConvId}
+          onSelectConv={setActiveConvId}
+          onStateChange={setState}
+          onOpenOnboarding={() => setShowOnboarding(true)}
+          onOpenCouncil={(convId, councilId) => {
+            setActiveConvId(convId);
+            if (councilId) setActiveCouncilId(councilId);
+            setTab('council');
+          }}
+        />
+      )}
 
-          <div className="flex flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTab('wizard')}
-              className="w-12 py-2 rounded-xl flex flex-col items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)] cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>接入</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('me')}
-              className="w-12 py-2 rounded-xl flex flex-col items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)] cursor-pointer"
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>我</span>
-            </button>
-          </div>
-        </aside>
+      {tab === 'contacts' && (
+        <ContactsView
+          state={state}
+          onStateChange={setState}
+          onOpenOnboarding={() => setShowOnboarding(true)}
+          onOpenConv={(convId) => {
+            setActiveConvId(convId);
+            setTab('messages');
+          }}
+        />
+      )}
 
-        <main className="flex-1 rounded-[20px] bg-[var(--surface-card)] border border-[var(--border-hairline)] p-6 overflow-y-auto">
-          <h1 className="text-base font-bold">Council Social MVP 骨架（当前视图：{tab}）</h1>
-          <p className="text-xs text-[var(--text-secondary)] mt-1">
-            共享核心来自 council-core（deliberation 6阶段状态机 / adapters / governance 审批审计）；数据目录与标识 dev.council.social 与原版完全隔离。
-          </p>
-        </main>
-      </div>
+      {tab === 'moments' && <MomentsView state={state} onStateChange={setState} />}
+
+      {tab === 'supervision' && (
+        <SupervisionView
+          state={state}
+          onStateChange={setState}
+          onOpenConv={(convId) => {
+            setActiveConvId(convId);
+            setTab('messages');
+          }}
+        />
+      )}
+
+      {tab === 'council' && (
+        <CouncilView
+          state={state}
+          activeConvId={activeConvId}
+          activeCouncilId={activeCouncilId}
+          onSelectCouncil={setActiveCouncilId}
+          onStateChange={setState}
+        />
+      )}
+
+      {tab === 'me' && <MeView state={state} onStateChange={setState} />}
+
+      <AgentOnboardingModal
+        open={showOnboarding}
+        ownerName={state.current_human.display_name}
+        onClose={() => setShowOnboarding(false)}
+        onConnected={(nextState, createdConvId) => {
+          setState(nextState);
+          if (createdConvId) {
+            setActiveConvId(createdConvId);
+            setTab('messages');
+          }
+        }}
+      />
     </div>
   );
 };

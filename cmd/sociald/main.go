@@ -1,0 +1,1038 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"council-core/adapters"
+	"council-core/deliberation"
+	"council-core/governance"
+	"council-social/engine"
+)
+
+type Server struct {
+	store *engine.Store
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]any{"error": err.Error()})
+}
+
+func decodeBody(r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func (srv *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	st := srv.buildClientState(now)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (srv *Server) buildClientState(now time.Time) map[string]any {
+	return srv.store.ClientStateSnapshot(now)
+}
+
+func (srv *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "app": "council-social", "db_path": srv.store.DBPath})
+	})
+	mux.HandleFunc("/api/state", srv.handleState)
+	mux.HandleFunc("/api/adapters/detect", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"engines": engine.DetectLocalEngines()})
+	})
+	mux.HandleFunc("/api/demo/seed", func(w http.ResponseWriter, r *http.Request) {
+		if err := srv.store.SeedDemoScenario(time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/auth/register", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Handle      string `json:"handle"`
+			DisplayName string `json:"display_name"`
+			Avatar      string `json:"avatar"`
+			Bio         string `json:"bio"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		h, err := srv.store.RegisterHuman(body.Handle, body.DisplayName, body.Avatar, body.Bio, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		_, _ = srv.store.SwitchCurrentHuman(h.ID, time.Now().UTC())
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/auth/switch", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			HumanID string `json:"human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := srv.store.SwitchCurrentHuman(body.HumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/profile/update", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			HumanID     string `json:"human_id"`
+			DisplayName string `json:"display_name"`
+			Avatar      string `json:"avatar"`
+			Bio         string `json:"bio"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.HumanID == "" {
+			body.HumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.UpdateHumanProfile(body.HumanID, body.DisplayName, body.Avatar, body.Bio, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/account/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			HumanID string `json:"human_id"`
+		}
+		_ = decodeBody(r, &body)
+		if body.HumanID == "" {
+			body.HumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.DeleteAccount(body.HumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/agents/connect", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID   string                   `json:"owner_human_id"`
+			Handle         string                   `json:"handle"`
+			DisplayName    string                   `json:"display_name"`
+			Avatar         string                   `json:"avatar"`
+			Engine         string                   `json:"engine"`
+			ModelLabel     string                   `json:"model_label"`
+			CapabilityTags []string                 `json:"capability_tags"`
+			Permission     adapters.PermissionLevel `json:"permission_level"`
+			ApprovalMode   governance.ApprovalMode  `json:"approval_mode"`
+			EndpointURL    string                   `json:"endpoint_url"`
+			LocalSecret    string                   `json:"local_secret"`
+			DailyLimit     int                      `json:"daily_limit"`
+			MonthlyLimit   int                      `json:"monthly_limit"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		ag, conv, err := srv.store.ConnectAgent(
+			body.OwnerHumanID, body.Handle, body.DisplayName, body.Avatar,
+			body.Engine, body.ModelLabel, body.CapabilityTags,
+			body.Permission, body.ApprovalMode, body.EndpointURL, body.LocalSecret,
+			body.DailyLimit, body.MonthlyLimit, time.Now().UTC(),
+		)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["connected_agent_id"] = ag.ID
+		st["created_conversation_id"] = conv.ID
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/agents/update", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID        string                    `json:"owner_human_id"`
+			AgentID             string                    `json:"agent_id"`
+			Permission          *adapters.PermissionLevel `json:"permission_level"`
+			ApprovalMode        *governance.ApprovalMode  `json:"approval_mode"`
+			Visibility          *engine.AgentVisibility   `json:"visibility"`
+			AllowFriendMention  *bool                     `json:"allow_friend_mention"`
+			AllowFriendInvite   *bool                     `json:"allow_friend_invite"`
+			Paused              *bool                     `json:"paused"`
+			Presence            *engine.AgentPresence     `json:"presence"`
+			DailyLimit          *int                      `json:"daily_limit"`
+			MonthlyLimit        *int                      `json:"monthly_limit"`
+			ConfirmedEscalation bool                      `json:"confirmed_escalation"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.UpdateAgentSettings(
+			body.OwnerHumanID, body.AgentID, body.Permission, body.ApprovalMode,
+			body.Visibility, body.AllowFriendMention, body.AllowFriendInvite,
+			body.Paused, body.Presence, body.DailyLimit, body.MonthlyLimit,
+			body.ConfirmedEscalation, time.Now().UTC(),
+		); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/agents/pause-all", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID string `json:"owner_human_id"`
+			Paused       bool   `json:"paused"`
+		}
+		_ = decodeBody(r, &body)
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		srv.store.PauseAllOwnedAgents(body.OwnerHumanID, body.Paused, time.Now().UTC())
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/friends/request", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FromHumanID  string `json:"from_human_id"`
+			TargetHandle string `json:"target_handle"`
+			Note         string `json:"note"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.FromHumanID == "" {
+			body.FromHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.RequestFriend(body.FromHumanID, body.TargetHandle, body.Note, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/friends/respond", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID     string `json:"actor_human_id"`
+			RequesterHumanID string `json:"requester_human_id"`
+			Accept           bool   `json:"accept"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.RespondFriendRequest(body.ActorHumanID, body.RequesterHumanID, body.Accept, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/friends/block", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID  string `json:"actor_human_id"`
+			TargetHumanID string `json:"target_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.BlockHuman(body.ActorHumanID, body.TargetHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/conversations/dm-human", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID  string `json:"actor_human_id"`
+			FriendHumanID string `json:"friend_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		c, err := srv.store.OpenHumanDM(body.ActorHumanID, body.FriendHumanID, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["active_conversation_id"] = c.ID
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/conversations/dm-agent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID string `json:"actor_human_id"`
+			AgentID      string `json:"agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		c, err := srv.store.OpenAgentDM(body.ActorHumanID, body.AgentID, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["active_conversation_id"] = c.ID
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/conversations/dm-agent-agent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RequesterHumanID string `json:"requester_human_id"`
+			MyAgentID        string `json:"my_agent_id"`
+			PeerAgentID      string `json:"peer_agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.RequesterHumanID == "" {
+			body.RequesterHumanID = srv.store.CurrentHumanID
+		}
+		c, req, err := srv.store.StartAgentAgentDM(body.RequesterHumanID, body.MyAgentID, body.PeerAgentID, false, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		if c != nil {
+			st["active_conversation_id"] = c.ID
+		}
+		if req != nil {
+			st["pending_approval"] = req
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/conversations/group", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID string   `json:"owner_human_id"`
+			Title        string   `json:"title"`
+			AgentIDs     []string `json:"agent_ids"`
+			FriendIDs    []string `json:"friend_ids"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		c, err := srv.store.CreateGroup(body.OwnerHumanID, body.Title, body.AgentIDs, body.FriendIDs, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["active_conversation_id"] = c.ID
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/conversations/invite-human", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID   string `json:"actor_human_id"`
+			ConversationID string `json:"conversation_id"`
+			FriendHumanID  string `json:"friend_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.InviteFriendToGroup(body.ActorHumanID, body.ConversationID, body.FriendHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/conversations/invite-agent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			InviterHumanID string `json:"inviter_human_id"`
+			ConversationID string `json:"conversation_id"`
+			AgentID        string `json:"agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.InviterHumanID == "" {
+			body.InviterHumanID = srv.store.CurrentHumanID
+		}
+		req, joined, err := srv.store.InviteAgentToGroup(body.InviterHumanID, body.ConversationID, body.AgentID, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["joined"] = joined
+		st["pending_approval"] = req
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/conversations/kick-agent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID   string `json:"actor_human_id"`
+			ConversationID string `json:"conversation_id"`
+			AgentID        string `json:"agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.KickGroupAgent(body.ActorHumanID, body.ConversationID, body.AgentID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/conversations/settings", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID      string `json:"actor_human_id"`
+			ConversationID    string `json:"conversation_id"`
+			AutoCollab        *bool  `json:"agent_auto_reply"`
+			CouncilEnabled    *bool  `json:"council_enabled"`
+			MaxAgentsPerOwner *int   `json:"max_agents_per_owner"`
+			HourlyLimit       *int   `json:"hourly_agent_limit"`
+			Pinned            *bool  `json:"pinned"`
+			Muted             *bool  `json:"muted"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.UpdateConversationSettings(
+			body.ActorHumanID, body.ConversationID,
+			body.AutoCollab, body.CouncilEnabled, body.MaxAgentsPerOwner, body.HourlyLimit,
+			body.Pinned, body.Muted, time.Now().UTC(),
+		); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/conversations/interject", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SupervisorHumanID string `json:"supervisor_human_id"`
+			ConversationID    string `json:"conversation_id"`
+			Body              string `json:"body"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.SupervisorHumanID == "" {
+			body.SupervisorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.SupervisorInterject(body.ConversationID, body.SupervisorHumanID, body.Body, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/conversations/freeze", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SupervisorHumanID string `json:"supervisor_human_id"`
+			ConversationID    string `json:"conversation_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.SupervisorHumanID == "" {
+			body.SupervisorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.FreezeConversation(body.ConversationID, body.SupervisorHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/messages/send", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string   `json:"conversation_id"`
+			SenderHumanID  string   `json:"sender_human_id"`
+			Body           string   `json:"body"`
+			ReplyToID      string   `json:"reply_to_id"`
+			Mentions       []string `json:"mentions"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.SenderHumanID == "" {
+			body.SenderHumanID = srv.store.CurrentHumanID
+		}
+		now := time.Now().UTC()
+		msg, triggered, err := srv.store.SendHumanMessage(body.ConversationID, body.SenderHumanID, body.Body, body.ReplyToID, body.Mentions, now)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		localKey := r.Header.Get("X-Local-Agent-Key")
+		for _, agID := range triggered {
+			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, agID, body.Body, localKey)
+			if strings.TrimSpace(reply) != "" {
+				_, _, _ = srv.store.SendAgentMessage(body.ConversationID, agID, body.SenderHumanID, reply, msg.ID, nil, tok, est, false, time.Now().UTC())
+			}
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/messages/ask-agent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string `json:"conversation_id"`
+			ActorHumanID   string `json:"actor_human_id"`
+			AgentID        string `json:"agent_id"`
+			Draft          string `json:"draft"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		localKey := r.Header.Get("X-Local-Agent-Key")
+		reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, body.AgentID, body.Draft, localKey)
+		if strings.TrimSpace(body.Draft) != "" && strings.Contains(body.Draft, "直接发送:") {
+			reply = strings.TrimSpace(strings.TrimPrefix(body.Draft, "直接发送:"))
+			tok, est = adapters.EstimateTokensFromText(reply)
+		}
+		if _, _, err := srv.store.SendAgentMessage(body.ConversationID, body.AgentID, body.ActorHumanID, reply, "", nil, tok, est, false, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/approvals/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorHumanID  string `json:"actor_human_id"`
+			ApprovalID    string `json:"approval_id"`
+			Approve       bool   `json:"approve"`
+			EditedSummary string `json:"edited_summary"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.ResolveApproval(body.ActorHumanID, body.ApprovalID, body.Approve, body.EditedSummary, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/preauth/grant", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID  string `json:"owner_human_id"`
+			AgentID       string `json:"agent_id"`
+			Scope         string `json:"scope"`
+			DurationHours int    `json:"duration_hours"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.GrantPreAuth(body.OwnerHumanID, body.AgentID, body.Scope, body.DurationHours, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/preauth/revoke", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID string `json:"owner_human_id"`
+			PreAuthID    string `json:"pre_auth_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.RevokePreAuth(body.OwnerHumanID, body.PreAuthID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/moments/post", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AuthorType string   `json:"author_type"`
+			AuthorID   string   `json:"author_id"`
+			Body       string   `json:"body"`
+			Media      []string `json:"media"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.AuthorType == "" {
+			body.AuthorType = "human"
+		}
+		if body.AuthorID == "" && body.AuthorType == "human" {
+			body.AuthorID = srv.store.CurrentHumanID
+		}
+		if _, _, err := srv.store.PostMomentWithMedia(body.AuthorType, body.AuthorID, body.Body, body.Media, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/moments/like", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			HumanID  string `json:"human_id"`
+			MomentID string `json:"moment_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.HumanID == "" {
+			body.HumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.ToggleMomentLike(body.HumanID, body.MomentID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/moments/comment", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AuthorType string `json:"author_type"`
+			AuthorID   string `json:"author_id"`
+			MomentID   string `json:"moment_id"`
+			Body       string `json:"body"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.AuthorType == "" {
+			body.AuthorType = "human"
+		}
+		if body.AuthorID == "" && body.AuthorType == "human" {
+			body.AuthorID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.AddMomentComment(body.AuthorType, body.AuthorID, body.MomentID, body.Body, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/moments/settings", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			HumanID           string   `json:"human_id"`
+			Window            string   `json:"window"`
+			BlockedViewerIDs  []string `json:"blocked_viewer_ids"`
+			AllowAgentComment bool     `json:"allow_agent_comment"`
+			Signature         string   `json:"signature"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.HumanID == "" {
+			body.HumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.UpdateHumanMomentSettings(body.HumanID, body.Window, body.BlockedViewerIDs, body.AllowAgentComment, body.Signature, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	srv.registerCouncilRoutes(mux)
+	mux.HandleFunc("/api/export", func(w http.ResponseWriter, r *http.Request) {
+		humanID := r.URL.Query().Get("human_id")
+		if humanID == "" {
+			humanID = srv.store.CurrentHumanID
+		}
+		j, md, err := srv.store.ExportUserData(humanID, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"json": j, "markdown": md})
+	})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Local-Agent-Key")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (srv *Server) registerCouncilRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/councils/create", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID    string                `json:"conversation_id"`
+			InitiatorHumanID  string                `json:"initiator_human_id"`
+			Topic             string                `json:"topic"`
+			GoalType          deliberation.GoalType `json:"goal_type"`
+			ParticipantAgents []string              `json:"participant_agent_ids"`
+			BudgetTokens      int                   `json:"budget_tokens"`
+			BudgetRounds      int                   `json:"budget_rounds"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.InitiatorHumanID == "" {
+			body.InitiatorHumanID = srv.store.CurrentHumanID
+		}
+		c, err := srv.store.CreateCouncilSession(body.ConversationID, body.InitiatorHumanID, body.Topic, body.GoalType, body.ParticipantAgents, body.BudgetTokens, body.BudgetRounds, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["active_council_id"] = c.ID
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/api/councils/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			OwnerHumanID string `json:"owner_human_id"`
+			AgentID      string `json:"agent_id"`
+			Confirmed    bool   `json:"confirmed"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.ConfirmCouncilParticipant(body.CouncilID, body.OwnerHumanID, body.AgentID, body.Confirmed, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/stating", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			ActorHumanID string `json:"actor_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.StartCouncilStating(body.CouncilID, body.ActorHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/statement", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID     string `json:"council_id"`
+			ActorID       string `json:"actor_id"`
+			Stance        string `json:"stance"`
+			Basis         string `json:"basis"`
+			Uncertainties string `json:"uncertainties"`
+			TokensUsed    int    `json:"tokens_used"`
+			AutoAgents    bool   `json:"auto_agents"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		now := time.Now().UTC()
+		if body.AutoAgents {
+			if _, err := srv.store.AutoSubmitAgentStatements(body.CouncilID, now); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			srv.handleState(w, r)
+			return
+		}
+		if body.ActorID == "" {
+			body.ActorID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.SubmitCouncilStatement(body.CouncilID, body.ActorID, body.Stance, body.Basis, body.Uncertainties, body.TokensUsed, now); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/questioning", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			ActorHumanID string `json:"actor_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, _, err := srv.store.StartCouncilQuestioning(body.CouncilID, body.ActorHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/question", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID   string                    `json:"council_id"`
+			FromID      string                    `json:"from_id"`
+			TargetID    string                    `json:"target_id"`
+			Kind        deliberation.QuestionKind `json:"kind"`
+			Body        string                    `json:"body"`
+			NewEvidence string                    `json:"new_evidence"`
+			TokensUsed  int                       `json:"tokens_used"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.FromID == "" {
+			body.FromID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.AddCouncilQuestion(body.CouncilID, body.FromID, body.TargetID, body.Kind, body.Body, body.NewEvidence, body.TokensUsed, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/proposing", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string                  `json:"council_id"`
+			ActorHumanID string                  `json:"actor_human_id"`
+			Proposals    []deliberation.Proposal `json:"proposals"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.StartCouncilProposing(body.CouncilID, body.ActorHumanID, body.Proposals, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/open-decision", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			ActorHumanID string `json:"actor_human_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.OpenCouncilDecision(body.CouncilID, body.ActorHumanID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/vote", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID  string `json:"council_id"`
+			AgentID    string `json:"agent_id"`
+			ProposalID string `json:"proposal_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := srv.store.CastCouncilReferenceVote(body.CouncilID, body.AgentID, body.ProposalID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/decide", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID   string                    `json:"council_id"`
+			ActorType   string                    `json:"actor_type"`
+			ActorID     string                    `json:"actor_id"`
+			Decision    string                    `json:"decision"`
+			ProposalID  string                    `json:"proposal_id"`
+			Conclusion  string                    `json:"conclusion"`
+			Dissent     []string                  `json:"dissent"`
+			ActionItems []deliberation.ActionItem `json:"action_items"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorType == "" {
+			body.ActorType = "human"
+		}
+		if body.ActorID == "" && body.ActorType == "human" {
+			body.ActorID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.DecideCouncil(body.CouncilID, body.ActorType, body.ActorID, body.Decision, body.ProposalID, body.Conclusion, body.Dissent, body.ActionItems, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/budget", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			ActorHumanID string `json:"actor_human_id"`
+			ExtraTokens  int    `json:"extra_tokens"`
+			ExtraRounds  int    `json:"extra_rounds"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.AddCouncilBudget(body.CouncilID, body.ActorHumanID, body.ExtraTokens, body.ExtraRounds, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/action-item", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID string `json:"council_id"`
+			ItemID    string `json:"item_id"`
+			Status    string `json:"status"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := srv.store.UpdateCouncilActionItem(body.CouncilID, body.ItemID, body.Status, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/forward", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID      string `json:"council_id"`
+			ActorHumanID   string `json:"actor_human_id"`
+			TargetConvID   string `json:"target_conversation_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.ForwardCouncilCard(body.CouncilID, body.ActorHumanID, body.TargetConvID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/councils/abort", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CouncilID    string `json:"council_id"`
+			ActorHumanID string `json:"actor_human_id"`
+			Reason       string `json:"reason"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.ActorHumanID == "" {
+			body.ActorHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.AbortCouncil(body.CouncilID, body.ActorHumanID, body.Reason, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+}
+
+func defaultHomeDir() string {
+	if env := os.Getenv("SOCIAL_HOME_DIR"); env != "" {
+		return env
+	}
+	cfg, err := os.UserConfigDir()
+	if err != nil || cfg == "" {
+		return filepath.Join(".", ".council-social-data")
+	}
+	return filepath.Join(cfg, "dev.council.social")
+}
+
+func main() {
+	port := flag.String("port", os.Getenv("SOCIAL_PORT"), "listen port")
+	homeDir := flag.String("home", defaultHomeDir(), "isolated social data directory")
+	flag.Parse()
+	if *port == "" {
+		*port = "4319"
+	}
+
+	store, err := engine.OpenStore(*homeDir)
+	if err != nil {
+		log.Fatalf("open social store failed: %v", err)
+	}
+	defer store.Close()
+
+	srv := &Server{store: store}
+	addr := "127.0.0.1:" + *port
+	log.Printf("council-social daemon listening on http://%s (db=%s)", addr, store.DBPath)
+	if err := http.ListenAndServe(addr, srv.routes()); err != nil {
+		log.Fatal(err)
+	}
+}
