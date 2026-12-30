@@ -1,0 +1,158 @@
+/* Iconists Codex-inspired monochrome animated icons */
+.codex-ico {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+
+.codex-ico .c-line {
+  transform-box: fill-box;
+  transform-origin: left center;
+}
+
+.codex-ico .c-page {
+  transform-box: view-box;
+  transform-origin: 12px 13px;
+}
+
+.codex-ico .c-meridian {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+}
+
+.codex-ico .c-wipe-a {
+  clip-path: inset(0 0 0 0%);
+}
+
+.codex-ico .c-wipe-b {
+  clip-path: inset(0 100% 0 0);
+}
+
+.codex-ico .c-scanbar {
+  opacity: 0;
+  transform: translateX(4.5px);
+}
+
+.codex-ico .c-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.codex-ico.is-anim .c-line-1,
+.group:hover .codex-ico .c-line-1 {
+  animation: cx-line-1 1.7s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.codex-ico.is-anim .c-line-2,
+.group:hover .codex-ico .c-line-2 {
+  animation: cx-line-2 1.7s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.codex-ico.is-anim .c-line-3,
+.group:hover .codex-ico .c-line-3 {
+  animation: cx-line-3 1.7s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+.codex-ico.is-anim .c-page,
+.group:hover .codex-ico .c-page {
+  animation: cx-page-flip 2.1s cubic-bezier(.45, 0, .2, 1) infinite;
+}
+
+.codex-ico.is-anim .c-meridian-a,
+.group:hover .codex-ico .c-meridian-a {
+  animation: cx-meridian-a 2.4s ease-in-out infinite;
+}
+.codex-ico.is-anim .c-meridian-b,
+.group:hover .codex-ico .c-meridian-b {
+  animation: cx-meridian-b 2.4s ease-in-out infinite;
+}
+
+.codex-ico.is-anim .c-wipe-a,
+.group:hover .codex-ico .c-wipe-a {
+  animation: cx-wipe-a 2.8s cubic-bezier(.65, 0, .35, 1) infinite;
+}
+.codex-ico.is-anim .c-wipe-b,
+.group:hover .codex-ico .c-wipe-b {
+  animation: cx-wipe-b 2.8s cubic-bezier(.65, 0, .35, 1) infinite;
+}
+.codex-ico.is-anim .c-scanbar,
+.group:hover .codex-ico .c-scanbar {
+  animation: cx-scanbar 2.8s cubic-bezier(.65, 0, .35, 1) infinite;
+}
+
+.codex-ico.is-anim .c-dot,
+.group:hover .codex-ico .c-dot {
+  animation: cx-dot-wave 1.8s ease-in-out infinite;
+}
+
+@keyframes cx-line-1 {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  45% { transform: translateX(2.5px) scaleX(0.75); }
+  75% { transform: translateX(0) scaleX(0.92); }
+}
+
+@keyframes cx-line-2 {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  35% { transform: translateX(3.2px) scaleX(0.68); }
+  70% { transform: translateX(0.6px) scaleX(1.08); }
+}
+
+@keyframes cx-line-3 {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  55% { transform: translateX(4px) scaleX(0.78); }
+}
+
+@keyframes cx-page-flip {
+  0%, 100% { transform: scaleX(0.95) skewY(0deg); opacity: 0.95; }
+  22% { transform: scaleX(0.28) skewY(-7deg); opacity: 1; }
+  48% { transform: scaleX(-0.92) skewY(0deg); opacity: 0.95; }
+  72% { transform: scaleX(-0.22) skewY(7deg); opacity: 1; }
+}
+
+@keyframes cx-meridian-a {
+  0%, 100% { transform: scaleX(0.88); opacity: 0.95; }
+  50% { transform: scaleX(0.10); opacity: 0.55; }
+}
+
+@keyframes cx-meridian-b {
+  0%, 100% { transform: scaleX(0.10); opacity: 0.55; }
+  50% { transform: scaleX(0.88); opacity: 0.95; }
+}
+
+@keyframes cx-wipe-a {
+  0%, 14% { clip-path: inset(0 0 0 0%); }
+  42%, 62% { clip-path: inset(0 0 0 100%); }
+  90%, 100% { clip-path: inset(0 0 0 0%); }
+}
+
+@keyframes cx-wipe-b {
+  0%, 14% { clip-path: inset(0 100% 0 0); }
+  42%, 62% { clip-path: inset(0 0% 0 0); }
+  90%, 100% { clip-path: inset(0 100% 0 0); }
+}
+
+@keyframes cx-scanbar {
+  0%, 10% { opacity: 0; transform: translateX(4.5px); }
+  15% { opacity: 0.95; transform: translateX(4.5px); }
+  42% { opacity: 0.95; transform: translateX(19.5px); }
+  48%, 58% { opacity: 0; transform: translateX(19.5px); }
+  62% { opacity: 0.95; transform: translateX(19.5px); }
+  90% { opacity: 0.95; transform: translateX(4.5px); }
+  96%, 100% { opacity: 0; transform: translateX(4.5px); }
+}
+
+@keyframes cx-dot-wave {
+  0%, 100% { opacity: 0.24; transform: scale(0.85); }
+  45% { opacity: 1; transform: scale(1.18); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codex-ico * {
+    animation: none !important;
+  }
+  .codex-ico .c-wipe-a { clip-path: inset(0 0 0 0%); }
+  .codex-ico .c-wipe-b { clip-path: inset(0 100% 0 0); }
+  .codex-ico .c-scanbar { opacity: 0; }
+  .codex-ico .c-dot { opacity: 0.85; transform: none; }
+}

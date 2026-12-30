@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { Shield, MessageSquare, Users, Sparkles, Scale, UserCheck, PlusCircle } from 'lucide-react';
+import { UserCheck, PlusCircle } from 'lucide-react';
+import {
+  BookFlipIcon,
+  GlobeSpinIcon,
+  LinesFlowIcon,
+  MatrixScanIcon,
+  PhotoWipeIcon,
+} from './components/CodexAnimatedIcons';
 
 type SocialTab = 'messages' | 'contacts' | 'moments' | 'supervision' | 'me' | 'council' | 'wizard';
 
@@ -64,21 +71,21 @@ export const App: React.FC = () => {
         <aside className="w-16 rounded-[20px] bg-[var(--sidebar-surface)] border border-[var(--border-hairline)] py-3 flex flex-col items-center justify-between shrink-0">
           <div className="flex flex-col items-center gap-2">
             {([
-              ['messages', MessageSquare, '消息'],
-              ['contacts', Users, '通讯录'],
-              ['moments', Sparkles, '动态'],
-              ['supervision', Shield, '监督台'],
-              ['council', Scale, '议事'],
+              ['messages', LinesFlowIcon, '消息'],
+              ['contacts', GlobeSpinIcon, '通讯录'],
+              ['moments', PhotoWipeIcon, '动态'],
+              ['supervision', MatrixScanIcon, '监督台'],
+              ['council', BookFlipIcon, '议事'],
             ] as const).map(([id, Icon, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`w-12 py-2 rounded-xl flex flex-col items-center gap-1 text-[10px] font-semibold cursor-pointer ${
+                className={`group w-12 py-2 rounded-xl flex flex-col items-center gap-1 text-[10px] font-semibold cursor-pointer transition-colors ${
                   tab === id ? 'bg-teal-500/15 text-teal-600 dark:text-[#00C29F]' : 'text-[var(--text-secondary)]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon size={18} active={tab === id} />
                 <span>{label}</span>
               </button>
             ))}
