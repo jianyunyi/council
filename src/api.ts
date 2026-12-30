@@ -96,12 +96,6 @@ export const api = {
       headers: localKey ? { 'X-Local-Agent-Key': localKey } : undefined,
       body: JSON.stringify(body),
     }),
-  askAgent: (body: { conversation_id: string; agent_id: string; draft: string }, localKey?: string) =>
-    req<SocialState>('/api/messages/ask-agent', {
-      method: 'POST',
-      headers: localKey ? { 'X-Local-Agent-Key': localKey } : undefined,
-      body: JSON.stringify(body),
-    }),
 
   resolveApproval: (approval_id: string, approve: boolean, edited_summary = '') =>
     req<SocialState>('/api/approvals/resolve', { method: 'POST', body: JSON.stringify({ approval_id, approve, edited_summary }) }),

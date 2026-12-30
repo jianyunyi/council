@@ -5,7 +5,6 @@ import {
   MoreHorizontal,
   AtSign,
   Send,
-  Sparkles,
   Info,
   ShieldAlert,
   PauseCircle,
@@ -47,9 +46,6 @@ export const MessagesView: React.FC<Props> = ({
   const [newGroupTitle, setNewGroupTitle] = useState('我的灵感群');
   const [newGroupAgentIds, setNewGroupAgentIds] = useState<string[]>([]);
   const [newGroupFriendIds, setNewGroupFriendIds] = useState<string[]>([]);
-  const [showAskMyAgent, setShowAskMyAgent] = useState(false);
-  const [askAgentId, setAskAgentId] = useState('');
-  const [askDraft, setAskDraft] = useState('');
   const [interjectText, setInterjectText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
@@ -148,22 +144,6 @@ export const MessagesView: React.FC<Props> = ({
       setError(err instanceof Error ? err.message : '发送失败');
     } finally {
       setSending(false);
-    }
-  };
-
-  const handleAskMyAgent = async () => {
-    if (!activeConv || !askAgentId || !askDraft.trim()) return;
-    setError('');
-    try {
-      const next = await api.askAgent(
-        { conversation_id: activeConv.id, agent_id: askAgentId, draft: askDraft.trim() },
-        getLocalKey(askAgentId)
-      );
-      setAskDraft('');
-      setShowAskMyAgent(false);
-      onStateChange(next);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '触发失败');
     }
   };
 
@@ -568,10 +548,17 @@ export const MessagesView: React.FC<Props> = ({
                               key={ag.id}
                               type="button"
                               onClick={() => toggleMentionTarget(ag.id, ag.display_name)}
-                              className="w-full text-left px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--fill-1)] flex items-center justify-between text-[12.5px] cursor-pointer"
+                              className="w-full text-left px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--fill-1)] flex items-center justify-between gap-2 text-[12.5px] cursor-pointer"
                             >
-                              <strong>{ag.display_name}</strong>
-                              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--green-soft)] text-[var(--green)]">
+                              <div className="min-w-0">
+                                <strong>{ag.display_name}</strong>
+                                {ag.capability_tags && ag.capability_tags.length > 0 && (
+                                  <span className="ml-1.5 text-[11px] text-[var(--muted)]">
+                                    {ag.capability_tags.slice(0, 2).join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--green-soft)] text-[var(--green)] shrink-0">
                                 余 {remPct}%
                               </span>
                             </button>
@@ -588,16 +575,19 @@ export const MessagesView: React.FC<Props> = ({
                             type="button"
                             disabled={!ag.allow_friend_mention}
                             onClick={() => toggleMentionTarget(ag.id, ag.display_name, !ag.allow_friend_mention)}
-                            className={`w-full text-left px-2.5 py-1.5 rounded-[10px] flex items-center justify-between text-[12.5px] ${
+                            className={`w-full text-left px-2.5 py-1.5 rounded-[10px] flex items-center justify-between gap-2 text-[12.5px] ${
                               ag.allow_friend_mention ? 'hover:bg-[var(--fill-1)] cursor-pointer' : 'opacity-45 cursor-not-allowed'
                             }`}
                           >
-                            <span>
-                              <strong>{ag.display_name}</strong>{' '}
-                              <span className="text-[var(--muted)]">· {ag.owner_display_name}</span>
-                            </span>
+                            <div className="min-w-0 truncate">
+                              <strong>{ag.display_name}</strong>
+                              <span className="text-[var(--muted)]">
+                                {' '}· {ag.owner_display_name}
+                                {ag.capability_tags && ag.capability_tags.length > 0 ? ` (${ag.capability_tags[0]})` : ''}
+                              </span>
+                            </div>
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0 ${
                                 ag.allow_friend_mention
                                   ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
                                   : 'bg-[var(--fill-1)] text-[var(--muted)]'
@@ -636,21 +626,9 @@ export const MessagesView: React.FC<Props> = ({
                     <input
                       value={draft}
                       onChange={(e) => handleInputChange(e.target.value)}
-                      placeholder="输入消息，键入 @ 可召唤我的或好友的 Agent…"
+                      placeholder="像普通聊天一样输入，@谁就由谁回答（AI 之间也会按职能互相 @ 协作）…"
                       className="flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--muted)]"
                     />
-                    {state.my_agents.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAskAgentId(state.my_agents[0].id);
-                          setShowAskMyAgent(!showAskMyAgent);
-                        }}
-                        className="h-8 px-3 rounded-full bg-[var(--surface)] text-[var(--text)] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Sparkles size={13} /> {t.messages.askMyAgent}
-                      </button>
-                    )}
                     <button
                       type="submit"
                       disabled={sending || !draft.trim()}
@@ -660,35 +638,6 @@ export const MessagesView: React.FC<Props> = ({
                     </button>
                   </div>
                 </form>
-
-                {showAskMyAgent && state.my_agents.length > 0 && (
-                  <div className="mt-2 p-3 rounded-2xl bg-[var(--surface-2)] border border-[var(--line)] flex items-center gap-2">
-                    <select
-                      value={askAgentId}
-                      onChange={(e) => setAskAgentId(e.target.value)}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-[12px]"
-                    >
-                      {state.my_agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.display_name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={askDraft}
-                      onChange={(e) => setAskDraft(e.target.value)}
-                      placeholder="给你的 Agent 下达一句话指令（或填「直接发送:内容」）…"
-                      className="flex-1 h-8 px-3 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-[12.5px] outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAskMyAgent}
-                      className="h-8 px-3.5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer"
-                    >
-                      发送
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 

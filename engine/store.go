@@ -1126,10 +1126,13 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 		return nil, nil, errors.New("消息不能为空")
 	}
 
+	// Parse both explicit mentionIDs and inline @DisplayName / @handle tokens from body
+	mergedMentions := s.resolveMentionsFromBodyLocked(convID, body, mentionIDs)
+
 	// Enforce §4.3 AllowFriendMention & §7.5 Offline receipt
 	var filteredMentions []string
 	var offlineNames []string
-	for _, mid := range mentionIDs {
+	for _, mid := range mergedMentions {
 		if ag := s.Agents[mid]; ag != nil {
 			if ag.OwnerHumanID != senderHumanID && !ag.AllowFriendMention {
 				s.Messages = append(s.Messages, Message{
@@ -1248,9 +1251,12 @@ func (s *Store) SendAgentMessage(
 	}
 
 	trigName := ""
-	if h := s.Humans[triggeredByHumanID]; h != nil {
+	if trigAg := s.Agents[triggeredByHumanID]; trigAg != nil {
+		trigName = trigAg.AttributionName()
+	} else if h := s.Humans[triggeredByHumanID]; h != nil {
 		trigName = h.DisplayName
 	}
+	inlineAgentMentions := s.resolveAgentMentionsLocked(convID, body, ag.ID)
 	msg := Message{
 		ID:             newID("msg"),
 		ConversationID: convID,
@@ -1260,6 +1266,7 @@ func (s *Store) SendAgentMessage(
 		Kind:           "text",
 		Body:           strings.TrimSpace(body),
 		ReplyToID:      replyToID,
+		Mentions:       inlineAgentMentions,
 		Meta: &MessageMeta{
 			ToolCalls:       allowedTools,
 			BlockedTools:    blockedTools,
@@ -1311,6 +1318,84 @@ func (s *Store) convHasExternalHumanLocked(conv *Conversation, ownerHumanID stri
 		}
 	}
 	return false
+}
+
+func (s *Store) resolveMentionsFromBodyLocked(convID, body string, explicit []string) []string {
+	conv := s.Conversations[convID]
+	if conv == nil {
+		return explicit
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range explicit {
+		add(id)
+	}
+	lowerBody := strings.ToLower(body)
+	for _, m := range conv.Members {
+		if m.MemberType == "agent" {
+			if ag := s.Agents[m.MemberID]; ag != nil {
+				if strings.Contains(lowerBody, "@"+strings.ToLower(ag.DisplayName)) ||
+					strings.Contains(lowerBody, strings.ToLower(ag.Handle)) {
+					add(ag.ID)
+				}
+			}
+		} else if m.MemberType == "human" {
+			if h := s.Humans[m.MemberID]; h != nil {
+				if strings.Contains(lowerBody, "@"+strings.ToLower(h.DisplayName)) ||
+					strings.Contains(lowerBody, strings.ToLower(h.Handle)) {
+					add(h.ID)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *Store) resolveAgentMentionsLocked(convID, body, senderAgentID string) []string {
+	resolved := s.resolveMentionsFromBodyLocked(convID, body, nil)
+	var agentIDs []string
+	for _, id := range resolved {
+		if id == senderAgentID {
+			continue
+		}
+		if ag := s.Agents[id]; ag != nil {
+			agentIDs = append(agentIDs, ag.ID)
+		}
+	}
+	return agentIDs
+}
+
+// DetermineHandoffTargets resolves eligible peer agents mentioned by an agent reply while enforcing anti-spam bounds.
+func (s *Store) DetermineHandoffTargets(convID, fromAgentID, body string, now time.Time) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fromAg := s.Agents[fromAgentID]
+	if fromAg == nil {
+		return nil
+	}
+	mentioned := s.resolveAgentMentionsLocked(convID, body, fromAgentID)
+	var eligible []string
+	for _, targetID := range mentioned {
+		targetAg := s.Agents[targetID]
+		if targetAg == nil {
+			continue
+		}
+		if targetAg.OwnerHumanID != fromAg.OwnerHumanID && !targetAg.AllowFriendMention {
+			continue
+		}
+		eligible = append(eligible, targetID)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	// Check hourly cap, frozen state, paused/offline, and consecutive cap via determineTriggeredLocked
+	return s.determineTriggeredLocked(convID, eligible, "", now)
 }
 
 // Agent-Agent DM & Supervision (§2.4 & §4.4)

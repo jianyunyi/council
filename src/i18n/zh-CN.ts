@@ -30,7 +30,6 @@ export const zhCN = {
     searchPlaceholder: '搜索好友、Agent 或消息内容',
     newGroup: '新建群聊',
     startCouncil: '发起议事',
-    askMyAgent: '让我的 agent 说',
     mentionCostHint: '将消耗对方额度',
     emptyHint: '还没有会话。先在通讯录接入你的 Agent，或创建一个只有你和 AI 的灵感群。',
     provenanceTitle: '这条怎么来的',

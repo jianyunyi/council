@@ -507,37 +507,54 @@ func (srv *Server) routes() http.Handler {
 			return
 		}
 		localKey := r.Header.Get("X-Local-Agent-Key")
+		visited := make(map[string]bool)
+		type queueItem struct {
+			agentID       string
+			triggeredByID string
+			prompt        string
+			replyToMsgID  string
+			depth         int
+		}
+		var queue []queueItem
 		for _, agID := range triggered {
-			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, agID, body.Body, localKey)
-			if strings.TrimSpace(reply) != "" {
-				_, _, _ = srv.store.SendAgentMessage(body.ConversationID, agID, body.SenderHumanID, reply, msg.ID, nil, tok, est, false, time.Now().UTC())
+			queue = append(queue, queueItem{
+				agentID:       agID,
+				triggeredByID: body.SenderHumanID,
+				prompt:        body.Body,
+				replyToMsgID:  msg.ID,
+				depth:         0,
+			})
+		}
+		for len(queue) > 0 && len(visited) < 3 {
+			item := queue[0]
+			queue = queue[1:]
+			if visited[item.agentID] {
+				continue
 			}
-		}
-		srv.handleState(w, r)
-	})
-	mux.HandleFunc("/api/messages/ask-agent", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			ConversationID string `json:"conversation_id"`
-			ActorHumanID   string `json:"actor_human_id"`
-			AgentID        string `json:"agent_id"`
-			Draft          string `json:"draft"`
-		}
-		if err := decodeBody(r, &body); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if body.ActorHumanID == "" {
-			body.ActorHumanID = srv.store.CurrentHumanID
-		}
-		localKey := r.Header.Get("X-Local-Agent-Key")
-		reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, body.AgentID, body.Draft, localKey)
-		if strings.TrimSpace(body.Draft) != "" && strings.Contains(body.Draft, "直接发送:") {
-			reply = strings.TrimSpace(strings.TrimPrefix(body.Draft, "直接发送:"))
-			tok, est = adapters.EstimateTokensFromText(reply)
-		}
-		if _, _, err := srv.store.SendAgentMessage(body.ConversationID, body.AgentID, body.ActorHumanID, reply, "", nil, tok, est, false, time.Now().UTC()); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
+			visited[item.agentID] = true
+			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, item.agentID, item.prompt, localKey, item.depth)
+			if strings.TrimSpace(reply) == "" {
+				continue
+			}
+			sentMsg, _, sendErr := srv.store.SendAgentMessage(body.ConversationID, item.agentID, item.triggeredByID, reply, item.replyToMsgID, nil, tok, est, false, time.Now().UTC())
+			if sendErr != nil || sentMsg == nil {
+				continue
+			}
+			// Bounded AI-to-AI specialty @handoff (max depth 1 hop per human prompt, respects anti-spam & AllowFriendMention)
+			if item.depth < 1 {
+				handoffIDs := srv.store.DetermineHandoffTargets(body.ConversationID, item.agentID, reply, time.Now().UTC())
+				for _, targetID := range handoffIDs {
+					if !visited[targetID] {
+						queue = append(queue, queueItem{
+							agentID:       targetID,
+							triggeredByID: item.agentID,
+							prompt:        reply,
+							replyToMsgID:  sentMsg.ID,
+							depth:         item.depth + 1,
+						})
+					}
+				}
+			}
 		}
 		srv.handleState(w, r)
 	})

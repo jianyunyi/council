@@ -59,6 +59,10 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "@规划小助 看下日程", "", []string{ag1.ID}, now); err != nil || len(trig) != 1 {
 		t.Fatalf("expected explicit @mention to trigger 1 agent, got %v (err=%v)", trig, err)
 	}
+	// Inline typed @规划小助 in body also resolves even if mentions array omitted
+	if _, trig, err := store.SendHumanMessage(grp.ID, lin.ID, "@规划小助 顺便拆个预算", "", nil, now); err != nil || len(trig) != 1 || trig[0] != ag1.ID {
+		t.Fatalf("expected inline @mention in body to trigger ag1, got %v (err=%v)", trig, err)
+	}
 
 	// Test consecutive-3 cap when AutoCollab is turned on
 	autoOn := true
@@ -122,6 +126,29 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 	if vis := store.VisibleFriendMoments(su.ID, now); len(vis) != 1 || vis[0].Body != "已修改后批准发布" {
 		t.Fatalf("expected approved edited moment visible to friend, got %+v", vis)
 	}
+
+	// 4.5. AI-to-AI specialty @mention handoff respects AllowFriendMention (§4.3)
+	if _, _, err := store.InviteAgentToGroup(lin.ID, grp.ID, suBot.ID, now); err == nil {
+		// Approve Su's bot join so both agents share the group
+		var joinAprID string
+		for _, a := range store.Approvals {
+			if a.AgentID == suBot.ID && a.Status == governance.ApprovalPending {
+				joinAprID = a.ID
+			}
+		}
+		if joinAprID != "" {
+			_ = store.ResolveApproval(su.ID, joinAprID, true, "", now)
+		}
+	}
+	handoffs := store.DetermineHandoffTargets(grp.ID, ag1.ID, "请 @旅伴Bot 接力处理交通部分", now)
+	if len(handoffs) != 1 || handoffs[0] != suBot.ID {
+		t.Fatalf("expected AI-to-AI @handoff to trigger suBot, got %v", handoffs)
+	}
+	suBot.AllowFriendMention = false
+	if blocked := store.DetermineHandoffTargets(grp.ID, ag1.ID, "再 @旅伴Bot 确认一下", now); len(blocked) != 0 {
+		t.Fatalf("expected AllowFriendMention=false to block AI-to-AI @handoff, got %v", blocked)
+	}
+	suBot.AllowFriendMention = true
 
 	// 5. Agent-Agent DM requires counterpart confirmation, supports interject, and freezes on stop (§4.4)
 	_, aaReq, err := store.StartAgentAgentDM(lin.ID, ag1.ID, suBot.ID, false, now)
