@@ -1209,6 +1209,11 @@ export const DeliberationView: React.FC<DeliberationViewProps> = ({
                             <span>Live API</span>
                           </span>
                         )}
+                        {msg.liveMeta?.mode === 'budget' && (
+                          <span className="inline-flex items-center rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                            {t('预算已用完', 'Budget reached')}
+                          </span>
+                        )}
                         {msg.liveMeta?.mode === 'error' && (
                           <span
                             title={msg.liveMeta.resolvedUrl || msg.liveMeta.providerName}

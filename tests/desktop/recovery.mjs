@@ -32,9 +32,22 @@ const reserved = createServer();
 const port = await listen(reserved);
 await new Promise((done) => reserved.close(done));
 let shouldFail = true;
+let budgetProbe = false;
+const outputLimits = [];
 const gateway = createServer(async (req, res) => {
-  for await (const _ of req) { /* Drain the request. */ }
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
   res.setHeader('Content-Type', 'application/json');
+  if (budgetProbe) {
+    const body = JSON.parse(raw);
+    outputLimits.push(body.max_tokens);
+    const done = body.messages.some((m) => m.role === 'tool');
+    const message = done ? { content: '已读完目录，可以继续讨论' } : {
+      content: '正在核对文件',
+      tool_calls: [{ id: 'list', type: 'function', function: { name: 'workspace_list', arguments: '{}' } }],
+    };
+    return res.end(JSON.stringify({ choices: [{ message }], usage: { total_tokens: done ? 51 : 10400 } }));
+  }
   if (shouldFail) {
     res.statusCode = 503;
     return res.end(JSON.stringify({ error: { message: 'Recovery fixture unavailable' } }));
@@ -82,6 +95,50 @@ try {
   };
   await page.waitForFunction(() => Boolean(window.__TAURI_INTERNALS__));
   await engine('import', { Path: repo, Text: '恢复回归工作区' });
+  budgetProbe = true;
+  await engine('gateway', { Base: `http://127.0.0.1:${service}/v1` });
+  for (const maxTokens of [0, 50000, 10500, 10000]) {
+    await engine('settings', { MaxRetries: 4, MaxTokens: maxTokens, MaxCalls: 12 });
+    await engine('start', { Text: `工具预算验证 ${maxTokens}`, Seats: [0] });
+    await page.reload();
+    await button('继续 · 提案').click();
+    if (maxTokens === 10000) await page.getByText('预算已用完', { exact: true }).waitFor();
+    else await button('继续 · 质询').waitFor();
+    const { session } = await engine('state');
+    const msg = session.Messages.at(-1);
+    report.checks.push({ maxTokens, calls: session.Calls, tokens: session.Tokens, text: msg.Text });
+    if (maxTokens === 10000) {
+      assert.equal(session.Calls, 1);
+      assert.equal(session.Step, 0);
+      assert.equal(msg.Mode, 'budget');
+      assert.equal(msg.Retryable, false);
+      assert.match(msg.Text, /正在核对文件/);
+      assert.match(msg.Text, /10400.*10000/);
+      assert.equal(await button('重试席位').count(), 0);
+      assert.equal(await page.getByText('API Error').count(), 0);
+      await page.screenshot({ path: resolve(evidence, 'budget-stop.png') });
+      await button('调整 Token 预算').click();
+      const dialog = page.getByRole('dialog');
+      await dialog.locator('input[name="MaxTokens"]').fill('0');
+      await dialog.getByRole('button', { name: '保存', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await button('继续 · 提案').click();
+      await button('继续 · 质询').waitFor();
+      const { session: resumed } = await engine('state');
+      assert.equal(resumed.ID, session.ID);
+      assert.equal(resumed.Tokens, 20851);
+      assert.equal(resumed.Messages.at(-1).Failed, false);
+      report.checks.push('Changing the actual budget resumes the same stage in the same session');
+    } else {
+      assert.equal(msg.Failed, false, msg.Text);
+      assert.equal(session.Calls, 2);
+      assert.equal(session.Tokens, 10451);
+      await page.getByText(/已读完目录，可以继续讨论/).first().waitFor();
+    }
+  }
+  assert.deepEqual(outputLimits, [10000, 10000, 10000, 10000, 10000, 100, 10000, 10000, 10000]);
+  budgetProbe = false;
+  await engine('gateway', { Base: '' });
   await engine('start', { Text: '验证末席失败恢复', Seats: [0] });
   await engine('settings', { MaxRetries: 1 });
   for (let i = 0; i < 3; ++i) await engine('step');

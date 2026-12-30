@@ -33,7 +33,7 @@ test("OpenAI sandbox tool calls roundtrip real results and count all request usa
     }
   });
   const calls = [], events = [];
-  await respond({ Base: base, Tools: true, RoundLimit: 3, Limit: 100, Stage: "对话" }, event => events.push(event), async (name, args) => {
+  await respond({ Base: base, Tools: true, RoundLimit: 3, Limit: 100, TokenBudget: 100, Stage: "对话" }, event => events.push(event), async (name, args) => {
     calls.push({ name, args });
     return { available: false, reason: "Docker Desktop 未启动" };
   });
@@ -95,6 +95,27 @@ test("Ollama native tool calls preserve structured arguments and tool results", 
   await respond({ Base: base, Provider: "ollama", Tools: true, RoundLimit: 3, Limit: 100 }, event => events.push(event), async () => ({ available: true }));
   assert.equal(requests.length, 2);
   assert.equal(events.at(-1).Usage, 8);
+});
+
+test("tool turns count prompt usage against the session budget only", async t => {
+  for (const [budget, expected] of [[0, [10000, 10000, 10000]], [50000, [10000, 10000, 10000]], [13000, [10000, 7000, 1000]], [12000, [10000, 6000]]]) {
+    const { base, requests } = await withGateway(t, (_, res, round) => {
+      res.setHeader("Content-Type", "application/json");
+      const message = round === 3 ? { content: "完成" } : {
+        content: "读取中", tool_calls: [{ id: String(round), function: { name: "workspace_list", arguments: "{}" } }],
+      };
+      res.end(JSON.stringify({ choices: [{ message }], usage: { total_tokens: round === 3 ? 12 : 6000 } }));
+    });
+    const events = [];
+    let dispatched = 0;
+    await respond({ Base: base, Tools: true, RoundLimit: 4, Limit: 10000, TokenBudget: budget, AutoRetries: 4 },
+      event => events.push(event), async () => { dispatched++; return {}; });
+    assert.deepEqual(requests.map(r => r.max_tokens), expected);
+    assert.equal(dispatched, expected.length - 1);
+    assert.equal(Boolean(events.at(-1).BudgetStop), budget === 12000);
+    assert.equal(events.at(-1).Usage, budget === 12000 ? 12000 : 12012);
+    assert.equal(events.some(e => e.RetryAttempt), false);
+  }
 });
 
 test("unknown tools and request budget exhaustion never dispatch a tool", async t => {

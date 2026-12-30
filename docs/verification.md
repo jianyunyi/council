@@ -1,5 +1,13 @@
 # Council 实施与验收
 
+## 工具接力与会话 Token 预算
+
+基于 `f16d217` 验证。修复前，`tests/sandbox-tools.mjs` 在不限额时复现「已达到议事 token 预算上限」，`TestBudgetPauseDuringDirectRetry` 复现预算暂停被当作上游失败。修复后 `npm test`（22 项 Node 测试和 Go 套件）、`go vet ./...`、Windows Tauri 构建均通过。
+
+运行 `node tests/desktop/recovery.mjs src-tauri/target/release`，使用真实 WebView2、隔离数据和本机模拟网关。上限为 0、50000、10500 时两次请求共计 10451 tokens，均完成接力。上限为 10000 时首个响应报告 10400 tokens，保留已有文本并停止调用。界面设为 0 后同一会话从原阶段继续。无页面错误。未调用付费模型。
+
+本地证据在 `work/token-budget/pr-suite.log` 和 `work/token-budget/pr-desktop-check.log`，桌面运行目录含 `result.json` 和 `budget-stop.png`。
+
 ## 远端交付、来源审阅和用量
 
 本地 Windows 构建在 `src-tauri/target/release/council.exe`，保留同目录引擎、Node 与 adapter。以 `npm run tauri -- build --no-bundle` 构建，主程序 SHA-256 为 `666972777C1E859A889AB9045845DCC1D198428799DE6180FEFB6F2958EA3AD4`。测试记录位于 `work/council-delivery/`。

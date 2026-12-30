@@ -153,7 +153,7 @@ export interface DeliberationMessage {
   isStreaming?: boolean;
   liveStreaming?: boolean;
   liveMeta?: {
-    mode: 'live' | 'error' | 'demo';
+    mode: 'live' | 'error' | 'demo' | 'budget';
     providerName?: string;
     modelUsed?: string;
     resolvedUrl?: string;
