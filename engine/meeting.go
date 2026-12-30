@@ -83,6 +83,9 @@ func (a *App) ask(route modelRoute, stage, topic, context string, limit, timeout
 	text, _, err := a.askWithTools(route, stage, topic, context, limit, timeoutSec, &attempt)
 	return text, err
 }
+
+var errTokenBudget = errors.New("会话 token 预算已用完")
+
 func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit, timeoutSec int, attempt *int) (string, []ToolTrace, error) {
 	if timeoutSec < 10 || timeoutSec > 300 {
 		timeoutSec = 90
@@ -114,6 +117,13 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 			req["Workspace"] = summary
 		}
 		if toolSession != nil {
+			if w.MaxTokens > 0 {
+				remaining := w.MaxTokens - toolSession.Tokens
+				if remaining <= 0 {
+					return "", nil, errTokenBudget
+				}
+				req["TokenBudget"] = remaining
+			}
 			bridge, closeBridge, err := a.sandboxBridge(route.role, route.key, &toolState)
 			if err != nil {
 				return "", nil, err
@@ -193,10 +203,11 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 		}
 	}()
 	var result struct {
-		Done  bool
-		Text  string
-		Usage *int
-		Error string
+		Done       bool
+		BudgetStop bool
+		Text       string
+		Usage      *int
+		Error      string
 	}
 	var traces []ToolTrace
 	scan := bufio.NewScanner(pipe)
@@ -209,6 +220,7 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 			MaxRetries     int
 			Reason         string
 			Done           bool
+			BudgetStop     bool
 			Text           string
 			Usage          *int
 			Error          string
@@ -277,6 +289,7 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 		}
 		if v.Done {
 			result.Done = v.Done
+			result.BudgetStop = v.BudgetStop
 			result.Text = v.Text
 			result.Usage = v.Usage
 			result.Error = v.Error
@@ -312,6 +325,9 @@ func (a *App) askWithTools(route modelRoute, stage, topic, context string, limit
 	if usageSession != nil && !metered {
 		usageSession.recordUsage(result.Usage)
 		latestCallMetered = true
+	}
+	if result.BudgetStop {
+		return result.Text, traces, errTokenBudget
 	}
 	return result.Text, traces, nil
 }
@@ -359,7 +375,10 @@ func (s *Session) recordUsage(usage *int) {
 	s.Tokens += min(*usage, int(^uint(0)>>1)-s.Tokens)
 }
 
-func (s *Session) budgetSummary() error {
+func (s *Session) budgetSummary(w *Workspace) error {
+	if w.MaxTokens > 0 && s.Tokens >= w.MaxTokens {
+		return fmt.Errorf("本会话已记录 %d tokens，达到设置的 %d 上限，已暂停后续调用。可在顶部「预算」中调高 Token 上限或设为 0（不限额），也可以新建会话。", s.Tokens, w.MaxTokens)
+	}
 	usage := fmt.Sprintf("%d tokens", s.Tokens)
 	if !s.UsageKnown {
 		usage = fmt.Sprintf("已记录 %d tokens，总用量未知", s.Tokens)
@@ -395,7 +414,7 @@ func (a *App) meeting(q Request) error {
 		}
 		if q.Op == "chat" {
 			if (w.MaxRounds > 0 && session.Round >= w.MaxRounds) || session.requestLimitReached(w) {
-				return session.budgetSummary()
+				return session.budgetSummary(w)
 			}
 			session.Round++
 		}
@@ -416,7 +435,7 @@ func (a *App) meeting(q Request) error {
 		return errors.New("议事环节已结束")
 	}
 	if session.requestLimitReached(w) || (w.MaxRounds > 0 && session.Round > w.MaxRounds) {
-		return session.budgetSummary()
+		return session.budgetSummary(w)
 	}
 
 	index, request := q.Role, session.Topic
@@ -467,7 +486,7 @@ func (a *App) meeting(q Request) error {
 	if resumeFinal || q.Op == "again" {
 		for i := len(session.Messages) - 1; i >= 0; i-- {
 			m := &session.Messages[i]
-			if m.Issue != session.ID || !m.Failed || m.Retried {
+			if m.Issue != session.ID || !m.Failed || m.Retried || m.Mode == "budget" {
 				continue
 			}
 			seat := m.RetryRole
@@ -555,7 +574,20 @@ func (a *App) meeting(q Request) error {
 	} else if delegated {
 		action = "用户提及角色"
 	}
-	if err != nil {
+	if errors.Is(err, errTokenBudget) {
+		// A partial tool turn must not advance the meeting or become a decision.
+		if retryIndex >= 0 {
+			previous := &session.Messages[retryIndex]
+			previous.Retried = false
+			previous.Retryable = true
+		} else if q.Op == "step" {
+			session.Step--
+		}
+		message.Failed, message.Mode = true, "budget"
+		message.Text = strings.TrimSpace(answer + "\n\n" + session.budgetSummary(w).Error())
+		message.RetryRole, message.RetryText = index, request
+		action = "会话 token 预算用完"
+	} else if err != nil {
 		reason := strings.TrimSpace(err.Error())
 		if reason == "" {
 			reason = "未知上游错误"
@@ -571,7 +603,7 @@ func (a *App) meeting(q Request) error {
 		message.MaxRetries = maxRetries
 		message.RetryRole, message.RetryText = index, request
 		if session.requestLimitReached(w) {
-			message.Text = fmt.Sprintf("请求失败（原因：%s）。%s", reason, session.budgetSummary())
+			message.Text = fmt.Sprintf("请求失败（原因：%s）。%s", reason, session.budgetSummary(w))
 		} else if maxRetries == 0 {
 			message.Text = fmt.Sprintf("请求失败，重试已关闭，已记录缺席。错误原因：%s", reason)
 		} else if retriesUsed < maxRetries {

@@ -4,6 +4,8 @@
 
 ## 当前交付
 
+- 工具接力已分开计算单次输出限制与会话 Token 预算。保留工作区原有限额，0 仍表示不限额。达到上限后可在顶部调整预算并继续当前阶段。无新增产品决策，下一次发布需复验安装包升级。见[预算回归记录](verification.md#工具接力与会话-token-预算)。
+
 - 本地工作区已接入按任务授权的 GitHub 推送、建 PR、远端合并与来源核验，增加 Skill 来源和内容审阅，修复空建议及缺失 token 用量的误报。发布版 0.3.7 仍保留原行为。新流程见[权限说明](permissions.md#github-交付和审计)和[验收记录](verification.md#远端交付来源审阅和用量)。
 
 - [Council 0.3.7 Windows x64 安装包](https://github.com/jianyunyi/council/releases/tag/v0.3.7)采用 NSIS，文件名为 `Council_0.3.7_x64-setup.exe`。校验值见同一版本的 `SHA256SUMS.txt`。安装包未签名，Windows 可能显示 SmartScreen 提示。

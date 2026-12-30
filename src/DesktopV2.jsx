@@ -237,6 +237,7 @@ export default function Desktop() {
   const currentTask =
     tasks.find((task) => task.ID === selectedTask) ?? tasks.at(-1) ?? null;
   const currentStage = Math.min(activeSession?.Step ?? 0, 4);
+  const tokenBudgetUsed = workspace?.MaxTokens > 0 && activeSession?.Tokens >= workspace.MaxTokens;
   const openSettings = (category = "commonly") => {
     setSettingsCategory(category);
     setSettingsOpen(true);
@@ -1186,7 +1187,7 @@ export default function Desktop() {
                       setModal("settings");
                     }}
                   >
-                    预算 · {w.ContextMode === "last_only" ? "极简接力" : w.ContextMode === "full" ? "完整上下文" : "摘要接力"}
+                    {tokenBudgetUsed ? "调整 Token 预算" : `预算 · ${w.ContextMode === "last_only" ? "极简接力" : w.ContextMode === "full" ? "完整上下文" : "摘要接力"}`}
                   </button>
                   {lastFailure && (
                       <button disabled={busy}
@@ -1506,6 +1507,10 @@ export default function Desktop() {
                 })}
               </div>
             </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              每个会话单独累计输入、回复和工具往返的 token。当前会话已记录 {activeSession?.Tokens ?? 0}。
+              {tokenBudgetUsed && "上限已到，调高或取消上限后可以继续当前会话。"}
+            </p>
             {[
               ["MaxCalls", "请求数（0 表示无限制）", 0, undefined],
               ["MaxTokens", "Token 上限（0 表示无限制，自定义需 ≥ 128）", 0, undefined],
