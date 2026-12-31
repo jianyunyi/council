@@ -19,44 +19,60 @@ import (
 )
 
 type persistedSnapshot struct {
-	CurrentHumanID  string                            `json:"current_human_id"`
-	Humans          map[string]*Human                 `json:"humans"`
-	Agents          map[string]*Agent                 `json:"agents"`
-	Friendships     []Friendship                      `json:"friendships"`
-	Conversations   map[string]*Conversation          `json:"conversations"`
-	Messages        []Message                         `json:"messages"`
+	CurrentHumanID  string                                  `json:"current_human_id"`
+	Humans          map[string]*Human                       `json:"humans"`
+	Agents          map[string]*Agent                       `json:"agents"`
+	Friendships     []Friendship                            `json:"friendships"`
+	Conversations   map[string]*Conversation                `json:"conversations"`
+	Messages        []Message                               `json:"messages"`
 	Councils        map[string]*deliberation.CouncilSession `json:"councils"`
-	Approvals       []governance.ApprovalRequest      `json:"approvals"`
-	ApprovalMetas   map[string]ApprovalMeta           `json:"approval_metas"`
-	PreAuths        []governance.PreAuthorization     `json:"pre_auths"`
-	Moments         []Moment                          `json:"moments"`
-	MomentSettings  map[string]*HumanMomentSettings   `json:"moment_settings"`
-	OfflineQueues   map[string][]OfflineTask          `json:"offline_queues"`
+	Approvals       []governance.ApprovalRequest            `json:"approvals"`
+	ApprovalMetas   map[string]ApprovalMeta                 `json:"approval_metas"`
+	PreAuths        []governance.PreAuthorization           `json:"pre_auths"`
+	Moments         []Moment                                `json:"moments"`
+	MomentSettings  map[string]*HumanMomentSettings         `json:"moment_settings"`
+	OfflineQueues   map[string][]OfflineTask                `json:"offline_queues"`
+	PairingCodes    []*PairingCode                          `json:"pairing_codes,omitempty"`
+	EmailCodes      []*EmailVerifyCode                      `json:"email_codes,omitempty"`
+	Connections     []*AgentConnection                      `json:"connections,omitempty"`
+	WakeConfigs     map[string]*WakeConfig                  `json:"wake_configs,omitempty"`
+	Inbox           []InboxItem                             `json:"inbox,omitempty"`
+	IdempotencySeen map[string]string                       `json:"idempotency_seen,omitempty"`
 }
 
 // Store runs in an isolated social directory & database (council_social.db),
 // never touching the dev edition's council.db.
 type Store struct {
-	mu             sync.Mutex
-	HomeDir        string
-	DBPath         string
-	db             *sql.DB
-	CurrentHumanID string
-	Humans         map[string]*Human
-	Agents         map[string]*Agent
-	Friendships    []Friendship
-	Conversations  map[string]*Conversation
-	Messages       []Message
-	Councils       map[string]*deliberation.CouncilSession
-	Approvals      []governance.ApprovalRequest
-	ApprovalMetas  map[string]ApprovalMeta
-	PreAuths       []governance.PreAuthorization
-	Moments        []Moment
-	MomentSettings map[string]*HumanMomentSettings
-	OfflineQueues  map[string][]OfflineTask
-	AuditLog       []governance.AuditEvent
+	mu              sync.Mutex
+	HomeDir         string
+	DBPath          string
+	db              *sql.DB
+	CurrentHumanID  string
+	Humans          map[string]*Human
+	Agents          map[string]*Agent
+	Friendships     []Friendship
+	Conversations   map[string]*Conversation
+	Messages        []Message
+	Councils        map[string]*deliberation.CouncilSession
+	Approvals       []governance.ApprovalRequest
+	ApprovalMetas   map[string]ApprovalMeta
+	PreAuths        []governance.PreAuthorization
+	Moments         []Moment
+	MomentSettings  map[string]*HumanMomentSettings
+	OfflineQueues   map[string][]OfflineTask
+	PairingCodes    []*PairingCode
+	EmailCodes      []*EmailVerifyCode
+	Connections     []*AgentConnection
+	WakeConfigs     map[string]*WakeConfig
+	Inbox           []InboxItem
+	IdempotencySeen map[string]string
+	AuditLog        []governance.AuditEvent
 	// Local connector secrets kept strictly in local process memory (§7.1: never written to SQLite/logs)
 	localSecrets map[string]string
+	// Local AES-256 key kept in 0600 file in HomeDir for encrypting WakeConfig secrets (§5.3)
+	wakeSealKey [32]byte
+	// Ephemeral preview cache for local email verification codes (never persisted)
+	emailCodePreview map[string]string
 }
 
 func newID(prefix string) string {
@@ -85,17 +101,24 @@ func OpenStore(homeDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		HomeDir:        homeDir,
-		DBPath:         dbPath,
-		db:             db,
-		Humans:         make(map[string]*Human),
-		Agents:         make(map[string]*Agent),
-		Conversations:  make(map[string]*Conversation),
-		Councils:       make(map[string]*deliberation.CouncilSession),
-		ApprovalMetas:  make(map[string]ApprovalMeta),
-		MomentSettings: make(map[string]*HumanMomentSettings),
-		OfflineQueues:  make(map[string][]OfflineTask),
-		localSecrets:   make(map[string]string),
+		HomeDir:          homeDir,
+		DBPath:           dbPath,
+		db:               db,
+		Humans:           make(map[string]*Human),
+		Agents:           make(map[string]*Agent),
+		Conversations:    make(map[string]*Conversation),
+		Councils:         make(map[string]*deliberation.CouncilSession),
+		ApprovalMetas:    make(map[string]ApprovalMeta),
+		MomentSettings:   make(map[string]*HumanMomentSettings),
+		OfflineQueues:    make(map[string][]OfflineTask),
+		WakeConfigs:      make(map[string]*WakeConfig),
+		IdempotencySeen:  make(map[string]string),
+		localSecrets:     make(map[string]string),
+		emailCodePreview: make(map[string]string),
+	}
+	if err := s.initWakeSealKey(); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	if err := s.loadFromDB(); err != nil {
 		_ = db.Close()
@@ -173,6 +196,16 @@ func (s *Store) loadFromDB() error {
 	if snap.OfflineQueues != nil {
 		s.OfflineQueues = snap.OfflineQueues
 	}
+	s.PairingCodes = snap.PairingCodes
+	s.EmailCodes = snap.EmailCodes
+	s.Connections = snap.Connections
+	if snap.WakeConfigs != nil {
+		s.WakeConfigs = snap.WakeConfigs
+	}
+	s.Inbox = snap.Inbox
+	if snap.IdempotencySeen != nil {
+		s.IdempotencySeen = snap.IdempotencySeen
+	}
 	return nil
 }
 
@@ -181,19 +214,25 @@ func (s *Store) persistLocked(now time.Time) error {
 		return nil
 	}
 	snap := persistedSnapshot{
-		CurrentHumanID: s.CurrentHumanID,
-		Humans:         s.Humans,
-		Agents:         s.Agents,
-		Friendships:    s.Friendships,
-		Conversations:  s.Conversations,
-		Messages:       s.Messages,
-		Councils:       s.Councils,
-		Approvals:      s.Approvals,
-		ApprovalMetas:  s.ApprovalMetas,
-		PreAuths:       s.PreAuths,
-		Moments:        s.Moments,
-		MomentSettings: s.MomentSettings,
-		OfflineQueues:  s.OfflineQueues,
+		CurrentHumanID:  s.CurrentHumanID,
+		Humans:          s.Humans,
+		Agents:          s.Agents,
+		Friendships:     s.Friendships,
+		Conversations:   s.Conversations,
+		Messages:        s.Messages,
+		Councils:        s.Councils,
+		Approvals:       s.Approvals,
+		ApprovalMetas:   s.ApprovalMetas,
+		PreAuths:        s.PreAuths,
+		Moments:         s.Moments,
+		MomentSettings:  s.MomentSettings,
+		OfflineQueues:   s.OfflineQueues,
+		PairingCodes:    s.PairingCodes,
+		EmailCodes:      s.EmailCodes,
+		Connections:     s.Connections,
+		WakeConfigs:     s.WakeConfigs,
+		Inbox:           s.Inbox,
+		IdempotencySeen: s.IdempotencySeen,
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {
@@ -285,12 +324,37 @@ func (s *Store) UpdateHumanProfile(humanID, displayName, avatar, bio string, now
 			ag.OwnerDisplayName = h.DisplayName
 		}
 	}
-	if ms := s.MomentSettings[humanID]; ms != nil {
-		ms.Signature = h.Bio
+	if h := s.Humans[humanID]; h != nil {
+		if ms := s.MomentSettings[humanID]; ms != nil {
+			ms.Signature = h.Bio
+		}
 	}
 	s.appendAuditLocked(humanID, humanID, "update_profile", h.DisplayName, now)
 	_ = s.persistLocked(now)
 	return h, nil
+}
+
+func (s *Store) UpdateHumanEmail(humanID, email string, now time.Time) (*Human, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Humans[humanID]
+	if h == nil || h.Status != HumanActive {
+		return nil, errors.New("账号不存在")
+	}
+	h.Email = strings.ToLower(strings.TrimSpace(email))
+	s.appendAuditLocked(humanID, humanID, "update_email", "email updated", now)
+	_ = s.persistLocked(now)
+	return h, nil
+}
+
+func (s *Store) IsSelfConnectedAgent(agentID string) (isSelf bool, ownerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil {
+		return false, ""
+	}
+	return ag.ConnectionMode == ConnectionModeSelf, ag.OwnerHumanID
 }
 
 func (s *Store) SwitchCurrentHuman(humanID string, now time.Time) (*Human, error) {
@@ -337,6 +401,15 @@ func (s *Store) ConnectAgent(
 			return nil, nil, errors.New("Agent handle 已被占用")
 		}
 	}
+	activeCount := 0
+	for _, existing := range s.Agents {
+		if existing.OwnerHumanID == ownerHumanID && existing.IsConfirmedActive() {
+			activeCount++
+		}
+	}
+	if activeCount >= MaxActiveAgentsPerOwner {
+		return nil, nil, fmt.Errorf("每个账号最多接入 %d 个活跃 Agent（§3.3 默认上限）", MaxActiveAgentsPerOwner)
+	}
 	if permLevel == "" {
 		permLevel = adapters.PermTalkOnly
 	}
@@ -372,6 +445,9 @@ func (s *Store) ConnectAgent(
 		Avatar:             avatar,
 		CapabilityTags:     capabilityTags,
 		Engine:             engine,
+		Platform:           NormalizePlatform(engine),
+		ConnectionMode:     ConnectionModeDaemon,
+		ConfirmStatus:      ConfirmActive,
 		ModelLabel:         modelLabel,
 		EndpointURL:        cleanEndpoint,
 		Presence:           PresenceOnline,
@@ -390,6 +466,17 @@ func (s *Store) ConnectAgent(
 	if localSecret != "" {
 		s.localSecrets[ag.ID] = localSecret
 	}
+	s.Connections = append(s.Connections, &AgentConnection{
+		ID:           newID("conn"),
+		AgentID:      ag.ID,
+		OwnerHumanID: owner.ID,
+		Mode:         ConnectionModeDaemon,
+		Platform:     ag.Platform,
+		DeviceID:     "local-daemon",
+		Status:       "active",
+		CreatedAt:    now,
+		LastSeenAt:   &now,
+	})
 
 	conv := &Conversation{
 		ID:           newID("conv"),
@@ -739,6 +826,9 @@ func (s *Store) CanSeeAgentLocked(viewerHumanID string, ag *Agent) bool {
 	if ag == nil {
 		return false
 	}
+	if !ag.IsConfirmedActive() {
+		return false
+	}
 	if ag.OwnerHumanID == viewerHumanID {
 		return true
 	}
@@ -939,6 +1029,9 @@ func (s *Store) InviteAgentToGroup(inviterHumanID, convID, agentID string, now t
 	inviter := s.Humans[inviterHumanID]
 	if conv == nil || conv.Type != ConvGroup || ag == nil || inviter == nil {
 		return nil, false, errors.New("无效的群聊或 Agent")
+	}
+	if !ag.IsConfirmedActive() {
+		return nil, false, errors.New("该 Agent 尚未经主人确认或已拒绝接入")
 	}
 	if !s.CanSeeAgentLocked(inviterHumanID, ag) {
 		return nil, false, errors.New("无权邀请该 Agent")
@@ -1142,7 +1235,7 @@ func (s *Store) determineTriggeredLocked(convID string, mentionedAgentIDs []stri
 			return
 		}
 		ag := s.Agents[id]
-		if ag == nil || ag.Paused || ag.Budget.Status().Paused || ag.Presence == PresenceOffline {
+		if ag == nil || !ag.IsConfirmedActive() || ag.Paused || ag.Budget.Status().Paused || ag.Presence == PresenceOffline {
 			return
 		}
 		if consecutive >= 3 && !explicit {
@@ -1292,12 +1385,16 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 
 	// Parse both explicit mentionIDs and inline @DisplayName / @handle tokens from body
 	mergedMentions := s.resolveMentionsFromBodyLocked(convID, body, mentionIDs)
+	msgID := newID("msg")
 
 	// Enforce §4.3 AllowFriendMention & §7.5 Offline receipt
 	var filteredMentions []string
 	var offlineNames []string
 	for _, mid := range mergedMentions {
 		if ag := s.Agents[mid]; ag != nil {
+			if !ag.IsConfirmedActive() {
+				continue
+			}
 			if ag.OwnerHumanID != senderHumanID && !ag.AllowFriendMention {
 				s.Messages = append(s.Messages, Message{
 					ID:             newID("sys"),
@@ -1317,10 +1414,18 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 				s.OfflineQueues[ag.ID] = append(s.OfflineQueues[ag.ID], OfflineTask{
 					ID:             newID("off"),
 					ConversationID: convID,
+					MessageID:      msgID,
 					Prompt:         strings.TrimSpace(body),
 					TriggeredBy:    senderHumanID,
 					CreatedAt:      now,
 				})
+				trigType := "mention"
+				if conv.Type == ConvDMAgent {
+					trigType = "dm"
+				} else if replyToID != "" {
+					trigType = "reply"
+				}
+				s.enqueueInboxLocked(ag, convID, trigType, msgID, senderHumanID, truncateText(strings.TrimSpace(body), 120), 2, now)
 			}
 		} else {
 			filteredMentions = append(filteredMentions, mid)
@@ -1328,7 +1433,7 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 	}
 
 	msg := Message{
-		ID:             newID("msg"),
+		ID:             msgID,
 		ConversationID: convID,
 		SenderType:     "human",
 		SenderID:       sender.ID,
@@ -1364,6 +1469,18 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 		}
 	}
 	triggered := s.determineTriggeredLocked(convID, filteredMentions, replyToAgentID, body, now)
+	// Enqueue inbox items for online Mode A (self-connected) agents triggered by this message (§3.5 / §8)
+	for _, trigAgID := range triggered {
+		if ag := s.Agents[trigAgID]; ag != nil && ag.ConnectionMode == ConnectionModeSelf {
+			trigType := "mention"
+			if conv.Type == ConvDMAgent {
+				trigType = "dm"
+			} else if replyToAgentID == trigAgID {
+				trigType = "reply"
+			}
+			s.enqueueInboxLocked(ag, convID, trigType, msg.ID, senderHumanID, truncateText(msg.Body, 120), 1, now)
+		}
+	}
 	_ = s.persistLocked(now)
 	return &msg, triggered, nil
 }
@@ -1829,6 +1946,23 @@ func (s *Store) ResolveApproval(actorHumanID, approvalID string, approve bool, e
 			})
 			ag.Budget.Consume(cost, est)
 		}
+	case "agent_pair_confirm":
+		if ag != nil {
+			if approve {
+				ag.ConfirmStatus = ConfirmActive
+				ag.Presence = PresenceOnline
+				s.ensureAgentDMAndIntroLocked(ag, now)
+			} else {
+				ag.ConfirmStatus = ConfirmReject
+				ag.Presence = PresenceOffline
+				ag.Paused = true
+				for _, c := range s.Connections {
+					if c.AgentID == ag.ID && c.Status == "active" {
+						c.Status = "revoked"
+					}
+				}
+			}
+		}
 	}
 
 	actionName := "approve_request"
@@ -2147,6 +2281,11 @@ func (s *Store) DeleteAccount(humanID string, now time.Time) error {
 			ag.Presence = PresenceOffline
 			ag.Paused = true
 			delete(s.localSecrets, ag.ID)
+			for _, c := range s.Connections {
+				if c.AgentID == ag.ID && c.Status == "active" {
+					c.Status = "revoked"
+				}
+			}
 		}
 	}
 	for i := range s.Messages {

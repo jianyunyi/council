@@ -20,6 +20,7 @@ type Human struct {
 	ID          string      `json:"id"`
 	Handle      string      `json:"handle"`
 	DisplayName string      `json:"display_name"`
+	Email       string      `json:"email,omitempty"`
 	Avatar      string      `json:"avatar,omitempty"`
 	Bio         string      `json:"bio,omitempty"`
 	Status      HumanStatus `json:"status"`
@@ -53,6 +54,9 @@ type Agent struct {
 	Bio                string                   `json:"bio,omitempty"`
 	CapabilityTags     []string                 `json:"capability_tags,omitempty"`
 	Engine             string                   `json:"engine"`
+	Platform           string                   `json:"platform,omitempty"`        // 22-platform enum (§3.3)
+	ConnectionMode     string                   `json:"connection_mode,omitempty"` // "self" | "daemon" (§2)
+	ConfirmStatus      string                   `json:"confirm_status,omitempty"`  // "active" | "pending_owner_confirm" | "rejected" (§4.1)
 	ModelLabel         string                   `json:"model_label"`
 	EndpointURL        string                   `json:"endpoint_url,omitempty"`
 	Presence           AgentPresence            `json:"presence"`
@@ -63,7 +67,14 @@ type Agent struct {
 	AllowFriendInvite  bool                     `json:"allow_friend_invite"`
 	Budget             adapters.AgentBudget     `json:"budget"`
 	Paused             bool                     `json:"paused"`
+	LastCheckinAt      *time.Time               `json:"last_checkin_at,omitempty"`
+	MissedCheckins     int                      `json:"missed_checkins,omitempty"`
 	CreatedAt          time.Time                `json:"created_at"`
+}
+
+// IsConfirmedActive reports whether this agent has been confirmed by its owner (§4.1).
+func (a Agent) IsConfirmedActive() bool {
+	return a.ConfirmStatus == "" || a.ConfirmStatus == ConfirmActive
 }
 
 // AttributionName enforces §2.2: never display an agent name without its owner.
@@ -134,7 +145,10 @@ type MessageMeta struct {
 	ApprovalState   string   `json:"approval_state,omitempty"`
 	TriggeredBy     string   `json:"triggered_by,omitempty"`
 	TriggeredByName string   `json:"triggered_by_name,omitempty"`
+	TriggerType     string   `json:"trigger_type,omitempty"`
 	TriggerReason   string   `json:"trigger_reason,omitempty"`
+	ConnectionID    string   `json:"connection_id,omitempty"`
+	WakeKind        string   `json:"wake_kind,omitempty"`
 	Engine          string   `json:"engine,omitempty"`
 	ModelLabel      string   `json:"model_label,omitempty"`
 	OwnerName       string   `json:"owner_name,omitempty"`

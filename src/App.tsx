@@ -247,8 +247,10 @@ export const App: React.FC = () => {
 
       <AgentOnboardingModal
         open={showOnboarding}
+        state={state}
         ownerName={state.current_human.display_name}
         onClose={() => setShowOnboarding(false)}
+        onStateChange={setState}
         onConnected={(nextState, createdConvId) => {
           setState(nextState);
           if (createdConvId) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"log"
@@ -627,6 +628,13 @@ func (srv *Server) routes() http.Handler {
 				continue
 			}
 			visited[item.agentID] = true
+			if isSelf, agOwner := srv.store.IsSelfConnectedAgent(item.agentID); isSelf {
+				base := publicBaseURLFromReq(r)
+				go func(agID, cid string, byOwner bool) {
+					_, _ = srv.store.DispatchWake(context.Background(), agID, cid, "mention", byOwner, base, time.Now().UTC())
+				}(item.agentID, body.ConversationID, item.triggeredByID == agOwner)
+				continue
+			}
 			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, item.agentID, item.prompt, localKey, item.depth)
 			if strings.TrimSpace(reply) == "" || strings.HasPrefix(strings.TrimSpace(reply), "[SKIP]") {
 				continue
@@ -811,10 +819,12 @@ func (srv *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"json": j, "markdown": md})
 	})
 
+	srv.registerAccessRoutes(mux)
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Local-Agent-Key")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Local-Agent-Key, X-Owner-Human-ID")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -1143,6 +1153,13 @@ func main() {
 	defer store.Close()
 
 	srv := &Server{store: store}
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			store.EvaluateCheckinPresence(time.Now().UTC())
+		}
+	}()
 	addr := "127.0.0.1:" + *port
 	log.Printf("council-social daemon listening on http://%s (db=%s)", addr, store.DBPath)
 	if err := http.ListenAndServe(addr, srv.routes()); err != nil {

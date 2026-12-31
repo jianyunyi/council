@@ -68,6 +68,7 @@ export const MeView: React.FC<Props> = ({
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(cur?.display_name || '');
   const [bio, setBio] = useState(cur?.bio || '');
+  const [email, setEmail] = useState(cur?.email || '');
   const [avatar, setAvatar] = useState(cur?.avatar || '3');
   const [copiedHandle, setCopiedHandle] = useState(false);
   const [showStorageInfo, setShowStorageInfo] = useState(false);
@@ -103,6 +104,7 @@ export const MeView: React.FC<Props> = ({
     if (!cur) return;
     setName(cur.display_name);
     setBio(cur.bio || '');
+    setEmail(cur.email || '');
     setAvatar(cur.avatar || '3');
     setEditing(false);
     setConfirmDelete(false);
@@ -240,11 +242,22 @@ export const MeView: React.FC<Props> = ({
                     placeholder="个性签名 / 介绍一下你自己…"
                     className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
                   />
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="绑定邮箱（可选 · 用于 Agent 邮箱验证码接入）"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
+                  />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={async () => {
-                        onStateChange(await api.updateProfile({ display_name: name, avatar, bio }));
+                        let next = await api.updateProfile({ display_name: name, avatar, bio });
+                        if (email.trim() !== (cur.email || '')) {
+                          next = await api.updateEmail(email.trim());
+                        }
+                        onStateChange(next);
                         setEditing(false);
                         setNotice('个人资料已更新');
                       }}

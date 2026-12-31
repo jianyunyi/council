@@ -7,6 +7,7 @@ export interface Human {
   id: string;
   handle: string;
   display_name: string;
+  email?: string;
   avatar?: string;
   bio?: string;
   status: 'active' | 'suspended' | 'deleted';
@@ -31,6 +32,9 @@ export interface Agent {
   bio?: string;
   capability_tags?: string[];
   engine: string;
+  platform?: string;
+  connection_mode?: 'self' | 'daemon' | string;
+  confirm_status?: 'active' | 'pending_owner_confirm' | 'rejected' | string;
   model_label: string;
   endpoint_url?: string;
   presence: AgentPresence;
@@ -41,6 +45,8 @@ export interface Agent {
   allow_friend_invite: boolean;
   budget: AgentBudget;
   paused: boolean;
+  last_checkin_at?: string;
+  missed_checkins?: number;
   created_at: string;
 }
 
@@ -269,6 +275,68 @@ export interface EngineCapabilitySpec {
   unsupported_permissions: Record<string, string>;
 }
 
+export interface PlatformSpec {
+  id: string;
+  label: string;
+  category: string;
+  recommended_mode: 'self' | 'daemon' | string;
+  avatar_preset: string;
+  verified: boolean;
+  status_badge: string;
+  mcp_install_cmd?: string;
+}
+
+export interface PairingCodeSummary {
+  id: string;
+  code_prefix: string;
+  purpose: string;
+  target_agent_id?: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+  consumed_by_platform?: string;
+}
+
+export interface AgentConnectionSummary {
+  id: string;
+  agent_id: string;
+  mode: 'self' | 'daemon' | string;
+  platform: string;
+  token_prefix?: string;
+  device_id?: string;
+  status: string;
+  created_at: string;
+  last_seen_at?: string;
+  checkin_interval_min?: number;
+  wake_config_id?: string;
+}
+
+export interface WakeConfigSummary {
+  id: string;
+  connection_id: string;
+  kind: string;
+  endpoint_url?: string;
+  has_secret?: boolean;
+  secret_ref?: string;
+  owner_acknowledged: boolean;
+  daily_limit: number;
+  used_today: number;
+  consecutive_failures: number;
+  status: string;
+  last_wake_at?: string;
+  last_result?: string;
+}
+
+export interface CreatedPairingInfo {
+  id: string;
+  code: string;
+  expires_at: string;
+  install_url: string;
+  pair_url: string;
+  mcp_url: string;
+  instruction: string;
+}
+
 export interface SocialState {
   current_human_id: string;
   current_human: Human | null;
@@ -277,8 +345,16 @@ export interface SocialState {
   incoming_friends: Array<{ human: Human; note: string; created_at: string }>;
   blocked_ids: string[];
   my_agents: Agent[];
+  pending_agents?: Agent[];
   friend_agents: Agent[];
   agent_has_key?: Record<string, boolean>;
+  platforms?: PlatformSpec[];
+  pairing_codes?: PairingCodeSummary[];
+  connections?: AgentConnectionSummary[];
+  wake_configs?: WakeConfigSummary[];
+  inbox_pending?: Record<string, number>;
+  email_code_preview?: string;
+  created_pairing?: CreatedPairingInfo;
   conversations: Conversation[];
   messages: Message[];
   approvals: ApprovalEnvelope[];

@@ -42,6 +42,7 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 	}
 
 	myAgents := make([]*Agent, 0)
+	pendingAgents := make([]*Agent, 0)
 	friendAgents := make([]*Agent, 0)
 	agentHasKey := make(map[string]bool)
 	for _, ag := range s.Agents {
@@ -49,12 +50,78 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 			continue
 		}
 		if ag.OwnerHumanID == cur.ID {
-			myAgents = append(myAgents, ag)
-			if s.localSecrets[ag.ID] != "" {
-				agentHasKey[ag.ID] = true
+			if ag.ConfirmStatus == ConfirmPending {
+				pendingAgents = append(pendingAgents, ag)
+			} else if ag.ConfirmStatus != ConfirmReject {
+				myAgents = append(myAgents, ag)
+				if s.localSecrets[ag.ID] != "" {
+					agentHasKey[ag.ID] = true
+				}
 			}
 		} else if s.CanSeeAgentLocked(cur.ID, ag) {
 			friendAgents = append(friendAgents, ag)
+		}
+	}
+
+	pairingCodes := make([]map[string]any, 0)
+	connections := make([]map[string]any, 0)
+	wakeConfigs := make([]map[string]any, 0)
+	inboxPending := make(map[string]int)
+	if cur != nil {
+		for _, pc := range s.PairingCodes {
+			if pc.OwnerHumanID == cur.ID {
+				pairingCodes = append(pairingCodes, map[string]any{
+					"id":                   pc.ID,
+					"code_prefix":          pc.CodePrefix,
+					"purpose":              pc.Purpose,
+					"target_agent_id":      pc.TargetAgentID,
+					"status":               pc.Status,
+					"created_at":           pc.CreatedAt,
+					"expires_at":           pc.ExpiresAt,
+					"consumed_by_platform": pc.ConsumedByPlatform,
+				})
+			}
+		}
+		for _, c := range s.Connections {
+			if c.OwnerHumanID == cur.ID {
+				connections = append(connections, map[string]any{
+					"id":                   c.ID,
+					"agent_id":             c.AgentID,
+					"mode":                 c.Mode,
+					"platform":             c.Platform,
+					"token_prefix":         c.TokenPrefix,
+					"device_id":            c.DeviceID,
+					"status":               c.Status,
+					"created_at":           c.CreatedAt,
+					"last_seen_at":         c.LastSeenAt,
+					"checkin_interval_min": c.CheckinIntervalMn,
+					"wake_config_id":       c.WakeConfigID,
+				})
+				if c.WakeConfigID != "" {
+					if wc := s.WakeConfigs[c.WakeConfigID]; wc != nil {
+						wakeConfigs = append(wakeConfigs, map[string]any{
+							"id":                   wc.ID,
+							"connection_id":        wc.ConnectionID,
+							"kind":                 wc.Kind,
+							"endpoint_url":         wc.EndpointURL,
+							"has_secret":           wc.EncryptedSecret != "",
+							"secret_ref":           wc.SecretRef,
+							"owner_acknowledged":   wc.OwnerAcknowledged,
+							"daily_limit":          wc.DailyLimit,
+							"used_today":           wc.UsedToday,
+							"consecutive_failures": wc.ConsecutiveFailures,
+							"status":               wc.Status,
+							"last_wake_at":         wc.LastWakeAt,
+							"last_result":          wc.LastResult,
+						})
+					}
+				}
+			}
+		}
+		for _, it := range s.Inbox {
+			if it.Status == "pending" || it.Status == "delivered" {
+				inboxPending[it.AgentID]++
+			}
 		}
 	}
 
@@ -183,9 +250,16 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 		"friends":          friends,
 		"incoming_friends": incomingReqs,
 		"blocked_ids":      blockedIDs,
-		"my_agents":        myAgents,
-		"friend_agents":    friendAgents,
-		"agent_has_key":    agentHasKey,
+		"my_agents":           myAgents,
+		"pending_agents":      pendingAgents,
+		"friend_agents":       friendAgents,
+		"agent_has_key":       agentHasKey,
+		"platforms":           DefaultPlatforms(),
+		"pairing_codes":       pairingCodes,
+		"connections":         connections,
+		"wake_configs":        wakeConfigs,
+		"inbox_pending":       inboxPending,
+		"email_code_preview":  s.emailCodePreview[s.CurrentHumanID],
 		"conversations":    conversations,
 		"messages":         messages,
 		"approvals":        approvals,

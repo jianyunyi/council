@@ -58,6 +58,41 @@ export const api = {
     req<SocialState>('/api/auth/switch', { method: 'POST', body: JSON.stringify({ human_id }) }),
   updateProfile: (body: { display_name: string; avatar: string; bio: string }) =>
     req<SocialState>('/api/profile/update', { method: 'POST', body: JSON.stringify(body) }),
+  updateEmail: (email: string) =>
+    req<SocialState>('/api/access/email', { method: 'POST', body: JSON.stringify({ email }) }),
+  createPairingCode: (purpose = 'new_agent', target_agent_id = '') =>
+    req<SocialState>('/api/access/pairing-codes', {
+      method: 'POST',
+      body: JSON.stringify({ purpose, target_agent_id }),
+    }),
+  revokePairingCode: (pairing_id: string) =>
+    req<SocialState>('/api/access/pairing-codes/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ pairing_id }),
+    }),
+  revokeConnection: (conn_id: string) =>
+    req<SocialState>(`/api/v1/connections/${conn_id}/revoke`, { method: 'POST', body: '{}' }),
+  configureWake: (
+    conn_id: string,
+    body: {
+      kind: string;
+      endpoint_url: string;
+      secret?: string;
+      daily_limit?: number;
+      owner_acknowledged: boolean;
+      reset_circuit?: boolean;
+      clear_secret?: boolean;
+    }
+  ) =>
+    req<SocialState>(`/api/v1/connections/${conn_id}/wake`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  testWake: (conn_id: string) =>
+    req<{ result: { ok: boolean; latency_ms: number; error?: string }; state: SocialState }>(
+      `/api/v1/connections/${conn_id}/wake/test`,
+      { method: 'POST', body: '{}' }
+    ),
   deleteAccount: () => req<SocialState>('/api/account/delete', { method: 'POST', body: '{}' }),
 
   connectAgent: (body: {
