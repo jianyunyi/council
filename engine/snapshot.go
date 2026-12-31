@@ -43,12 +43,16 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 
 	myAgents := make([]*Agent, 0)
 	friendAgents := make([]*Agent, 0)
+	agentHasKey := make(map[string]bool)
 	for _, ag := range s.Agents {
 		if cur == nil {
 			continue
 		}
 		if ag.OwnerHumanID == cur.ID {
 			myAgents = append(myAgents, ag)
+			if s.localSecrets[ag.ID] != "" {
+				agentHasKey[ag.ID] = true
+			}
 		} else if s.CanSeeAgentLocked(cur.ID, ag) {
 			friendAgents = append(friendAgents, ag)
 		}
@@ -181,6 +185,7 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 		"blocked_ids":      blockedIDs,
 		"my_agents":        myAgents,
 		"friend_agents":    friendAgents,
+		"agent_has_key":    agentHasKey,
 		"conversations":    conversations,
 		"messages":         messages,
 		"approvals":        approvals,

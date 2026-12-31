@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { X, ShieldAlert, CheckCircle2, Lock } from 'lucide-react';
+import { X, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { api, rememberLocalKey } from '../api';
 import type { ApprovalMode, EngineCapabilitySpec, PermissionLevel, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { ModelConnectionFields } from './ModelConnectionFields';
 import { MorphSelect } from './MorphSelect';
 import { SpringyInput } from './SpringyInput';
 
@@ -52,6 +53,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
         if (firstDetected) {
           setSelectedEngine(firstDetected.id);
           setPerm('talk_only');
+          setModelLabel(firstDetected.default_model || firstDetected.label);
         }
       })
       .catch((e) => setError(e.message))
@@ -69,13 +71,16 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
       setPerm('talk_only');
     }
     if (engId === 'openai-compatible') {
-      setModelLabel('gpt-4o-mini');
-    } else if (engId === 'codex') {
-      setModelLabel('GPT-5.2');
-    } else if (engId === 'claude-code') {
-      setModelLabel('Claude Sonnet');
+      if (!endpointUrl.trim()) setEndpointUrl('https://api.deepseek.com/v1');
+      setModelLabel('deepseek-chat');
+    } else if (engId === 'kimi') {
+      setModelLabel(spec?.default_model || 'kimi-k2');
+    } else if (engId === 'custom-acp') {
+      setEndpointUrl('');
+      setModelLabel(spec?.default_model || 'custom-acp');
     } else {
-      setModelLabel(spec?.label || engId);
+      setEndpointUrl('');
+      setModelLabel(spec?.default_model || spec?.label || engId);
     }
   };
 
@@ -95,8 +100,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
           .filter(Boolean),
         permission_level: perm,
         approval_mode: approvalMode,
-        endpoint_url: selectedEngine === 'openai-compatible' ? endpointUrl.trim() : '',
-        local_secret: selectedEngine === 'openai-compatible' ? localSecret.trim() : '',
+        endpoint_url: endpointUrl.trim(),
+        local_secret: localSecret.trim(),
         daily_limit: Number(dailyLimit) || 50000,
         monthly_limit: (Number(dailyLimit) || 50000) * 20,
       });
@@ -243,7 +248,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <SpringyInput
                 id="agent-onboard-name"
                 label="Agent 昵称"
@@ -257,15 +262,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
                 onChange={setHandle}
               />
               <div>
-                <label className="block text-[12px] text-[var(--text-2)] mb-1">展示模型名（主人自填）</label>
-                <input
-                  value={modelLabel}
-                  onChange={(e) => setModelLabel(e.target.value)}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] text-[var(--text-2)] mb-1">能力标签（逗号分隔）</label>
+                <label className="block text-[12px] text-[var(--text-2)] mb-1">擅长职能标签（逗号分隔）</label>
                 <input
                   value={tagsRaw}
                   onChange={(e) => setTagsRaw(e.target.value)}
@@ -274,28 +271,16 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
               </div>
             </div>
 
-            {selectedEngine === 'openai-compatible' && (
-              <div className="p-3.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)] space-y-2.5">
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                  <Lock size={13} /> OpenAI 兼容接口（纯对话 talk_only · 无本机文件能力）
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <input
-                    value={endpointUrl}
-                    onChange={(e) => setEndpointUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1"
-                    className="h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[12.5px] outline-none"
-                  />
-                  <input
-                    type="password"
-                    value={localSecret}
-                    onChange={(e) => setLocalSecret(e.target.value)}
-                    placeholder="API Key（仅留存本机内存，不进数据库）"
-                    className="h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[12.5px] outline-none"
-                  />
-                </div>
-              </div>
-            )}
+            <ModelConnectionFields
+              engine={selectedEngine}
+              spec={activeSpec}
+              endpointUrl={endpointUrl}
+              localSecret={localSecret}
+              modelLabel={modelLabel}
+              onChangeEndpointUrl={setEndpointUrl}
+              onChangeLocalSecret={setLocalSecret}
+              onChangeModelLabel={setModelLabel}
+            />
 
             <div>
               <div className="text-[12px] font-semibold text-[var(--text-2)] mb-2">

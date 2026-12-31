@@ -213,6 +213,10 @@ type EngineCapabilitySpec struct {
 	ID                     string                     `json:"id"`
 	Label                  string                     `json:"label"`
 	Protocol               string                     `json:"protocol"`
+	Category               string                     `json:"category"` // "cli" | "acp" | "api"
+	DefaultModel           string                     `json:"default_model"`
+	PresetModels           []string                   `json:"preset_models,omitempty"`
+	SupportsEndpoint       bool                       `json:"supports_endpoint"`
 	Verified               bool                       `json:"verified"`
 	Detected               bool                       `json:"detected"`
 	CLIFound               bool                       `json:"cli_found"`
@@ -234,6 +238,19 @@ func EngineSupportedPermissions(engineID string) ([]adapters.PermissionLevel, ma
 		}, map[string]string{
 			string(adapters.PermFullAuto): "Codex 社交场景默认不允许绕过沙盒审批",
 		}
+	case "gemini-cli":
+		return []adapters.PermissionLevel{
+			adapters.PermTalkOnly, adapters.PermReadFiles, adapters.PermEditFiles, adapters.PermRunCommands,
+		}, map[string]string{
+			string(adapters.PermFullAuto): "Gemini CLI 社交场景默认不允许绕过确认审批",
+		}
+	case "kimi":
+		return []adapters.PermissionLevel{
+			adapters.PermTalkOnly, adapters.PermReadFiles, adapters.PermEditFiles,
+		}, map[string]string{
+			string(adapters.PermRunCommands): "Kimi CLI 命令执行权限尚未实测，已禁用",
+			string(adapters.PermFullAuto):    "Kimi CLI 全自动权限尚未实测，已禁用",
+		}
 	case "workbuddy":
 		return []adapters.PermissionLevel{
 			adapters.PermTalkOnly, adapters.PermReadFiles, adapters.PermEditFiles,
@@ -248,6 +265,14 @@ func EngineSupportedPermissions(engineID string) ([]adapters.PermissionLevel, ma
 			string(adapters.PermEditFiles):   "尚未实测文件写入权限映射，已禁用",
 			string(adapters.PermRunCommands): "尚未实测命令执行权限映射，已禁用",
 			string(adapters.PermFullAuto):    "尚未实测全自动权限映射，已禁用",
+		}
+	case "custom-acp":
+		return []adapters.PermissionLevel{
+			adapters.PermTalkOnly, adapters.PermReadFiles,
+		}, map[string]string{
+			string(adapters.PermEditFiles):   "通用 ACP 默认仅开放对话与只读核验",
+			string(adapters.PermRunCommands): "通用 ACP 需按具体客户端能力单独适配命令权限",
+			string(adapters.PermFullAuto):    "通用 ACP 暂不允许全自动授权",
 		}
 	case "openai-compatible":
 		return []adapters.PermissionLevel{adapters.PermTalkOnly}, map[string]string{

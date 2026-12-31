@@ -3,6 +3,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Cpu,
   Download,
   Edit3,
   Moon,
@@ -13,10 +14,11 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, rememberLocalKey } from '../api';
 import { t } from '../i18n/zh-CN';
-import type { AgentVisibility, SocialState } from '../types';
+import type { Agent, AgentVisibility, EngineCapabilitySpec, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { ModelConnectionFields } from './ModelConnectionFields';
 import { MorphSelect } from './MorphSelect';
 import { SpringyInput } from './SpringyInput';
 
@@ -71,6 +73,31 @@ export const MeView: React.FC<Props> = ({
   const [showStorageInfo, setShowStorageInfo] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState('');
+  const [engines, setEngines] = useState<EngineCapabilitySpec[]>([]);
+  const [editingModelAgentId, setEditingModelAgentId] = useState<string | null>(null);
+  const [draftEngine, setDraftEngine] = useState('');
+  const [draftModel, setDraftModel] = useState('');
+  const [draftEndpoint, setDraftEndpoint] = useState('');
+  const [draftSecret, setDraftSecret] = useState('');
+  const [draftTags, setDraftTags] = useState('');
+  const [savingConn, setSavingConn] = useState(false);
+
+  useEffect(() => {
+    api.detectEngines().then((r) => setEngines(r.engines || [])).catch(() => {});
+  }, []);
+
+  const openAgentModelEditor = (ag: Agent) => {
+    if (editingModelAgentId === ag.id) {
+      setEditingModelAgentId(null);
+      return;
+    }
+    setEditingModelAgentId(ag.id);
+    setDraftEngine(ag.engine);
+    setDraftModel(ag.model_label);
+    setDraftEndpoint(ag.endpoint_url || '');
+    setDraftSecret('');
+    setDraftTags((ag.capability_tags || []).join(', '));
+  };
 
   useEffect(() => {
     if (!cur) return;
@@ -336,6 +363,17 @@ export const MeView: React.FC<Props> = ({
                         </div>
 
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openAgentModelEditor(ag)}
+                            className={`press-scale h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                              editingModelAgentId === ag.id
+                                ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                                : 'bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[var(--text-2)]'
+                            }`}
+                          >
+                            <Cpu size={12} /> 模型配置
+                          </button>
                           <MorphSelect
                             value={ag.visibility}
                             onChange={async (v) =>
@@ -367,6 +405,102 @@ export const MeView: React.FC<Props> = ({
                           </button>
                         </div>
                       </div>
+
+                      {editingModelAgentId === ag.id && (
+                        <div className="space-y-3 pt-2 animate-view-in">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-[var(--muted)] mb-1">运行引擎</label>
+                              <MorphSelect
+                                value={draftEngine}
+                                onChange={(nextEng) => {
+                                  setDraftEngine(nextEng);
+                                  const sp = engines.find((e) => e.id === nextEng);
+                                  if (nextEng === 'openai-compatible' && !draftEndpoint) {
+                                    setDraftEndpoint('https://api.deepseek.com/v1');
+                                  }
+                                  if (sp?.default_model) setDraftModel(sp.default_model);
+                                }}
+                                size="sm"
+                                className="w-full"
+                                options={
+                                  engines.length > 0
+                                    ? engines.map((e) => ({
+                                        value: e.id,
+                                        label: e.label,
+                                        badge: e.detected ? '就绪' : undefined,
+                                      }))
+                                    : [{ value: ag.engine, label: ag.engine }]
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-[var(--muted)] mb-1">擅长职能标签（逗号分隔）</label>
+                              <input
+                                value={draftTags}
+                                onChange={(e) => setDraftTags(e.target.value)}
+                                className="w-full h-8 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px] outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <ModelConnectionFields
+                            agentId={ag.id}
+                            hasSavedKey={Boolean(state.agent_has_key?.[ag.id])}
+                            engine={draftEngine}
+                            spec={engines.find((e) => e.id === draftEngine)}
+                            endpointUrl={draftEndpoint}
+                            localSecret={draftSecret}
+                            modelLabel={draftModel}
+                            onChangeEndpointUrl={setDraftEndpoint}
+                            onChangeLocalSecret={setDraftSecret}
+                            onChangeModelLabel={setDraftModel}
+                          />
+
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingModelAgentId(null)}
+                              className="press-scale h-8 px-3.5 rounded-full bg-[var(--fill-1)] text-[12px] cursor-pointer"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingConn}
+                              onClick={async () => {
+                                setSavingConn(true);
+                                try {
+                                  const nextState = await api.configureAgentConnection({
+                                    agent_id: ag.id,
+                                    engine: draftEngine,
+                                    model_label: draftModel.trim() || draftEngine,
+                                    endpoint_url: draftEndpoint.trim(),
+                                    local_secret: draftSecret.trim(),
+                                    capability_tags: draftTags
+                                      .split(/[,，]/)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                    has_capability_update: true,
+                                    has_secret_update: draftSecret.trim().length > 0,
+                                  });
+                                  if (draftSecret.trim()) rememberLocalKey(ag.id, draftSecret.trim());
+                                  onStateChange(nextState);
+                                  setEditingModelAgentId(null);
+                                  setNotice(`已更新「${ag.display_name}」的模型连接设置`);
+                                } catch (e: unknown) {
+                                  setNotice(e instanceof Error ? e.message : '保存模型设置失败');
+                                } finally {
+                                  setSavingConn(false);
+                                }
+                              }}
+                              className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {savingConn ? '保存中…' : '保存模型设置'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="pt-3 border-t border-[var(--line)] space-y-2.5">
                         <div className="flex items-center justify-between gap-4">

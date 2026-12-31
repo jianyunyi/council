@@ -54,6 +54,62 @@ func (srv *Server) routes() http.Handler {
 	mux.HandleFunc("/api/adapters/detect", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"engines": engine.DetectLocalEngines()})
 	})
+	mux.HandleFunc("/api/adapters/fetch-models", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AgentID     string `json:"agent_id"`
+			Engine      string `json:"engine"`
+			EndpointURL string `json:"endpoint_url"`
+			LocalSecret string `json:"local_secret"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		secret := strings.TrimSpace(body.LocalSecret)
+		if secret == "" && body.AgentID != "" {
+			secret = srv.store.GetLocalSecret(srv.store.CurrentHumanID, body.AgentID)
+		}
+		models, resolvedURL, dialect, err := engine.FetchAvailableModels(r.Context(), body.EndpointURL, secret, body.Engine)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"models":       models,
+			"resolved_url": resolvedURL,
+			"dialect":      dialect,
+		})
+	})
+	mux.HandleFunc("/api/adapters/test", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AgentID     string `json:"agent_id"`
+			Engine      string `json:"engine"`
+			EndpointURL string `json:"endpoint_url"`
+			ModelLabel  string `json:"model_label"`
+			LocalSecret string `json:"local_secret"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		secret := strings.TrimSpace(body.LocalSecret)
+		if secret == "" && body.AgentID != "" {
+			secret = srv.store.GetLocalSecret(srv.store.CurrentHumanID, body.AgentID)
+		}
+		reply, dialect, latencyMs, tok, err := engine.TestAgentConnection(r.Context(), body.Engine, body.EndpointURL, body.ModelLabel, secret)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"reply":      reply,
+			"dialect":    dialect,
+			"latency_ms": latencyMs,
+			"token_cost": tok,
+		})
+	})
 	mux.HandleFunc("/api/demo/seed", func(w http.ResponseWriter, r *http.Request) {
 		if err := srv.store.SeedDemoScenario(time.Now().UTC()); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -193,6 +249,35 @@ func (srv *Server) routes() http.Handler {
 			body.Visibility, body.AllowFriendMention, body.AllowFriendInvite,
 			body.Paused, body.Presence, body.DailyLimit, body.MonthlyLimit,
 			body.ConfirmedEscalation, time.Now().UTC(),
+		); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/agents/configure-connection", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID        string   `json:"owner_human_id"`
+			AgentID             string   `json:"agent_id"`
+			Engine              string   `json:"engine"`
+			ModelLabel          string   `json:"model_label"`
+			EndpointURL         string   `json:"endpoint_url"`
+			LocalSecret         string   `json:"local_secret"`
+			CapabilityTags      []string `json:"capability_tags"`
+			HasCapabilityUpdate bool     `json:"has_capability_update"`
+			HasSecretUpdate     bool     `json:"has_secret_update"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if _, err := srv.store.ConfigureAgentConnection(
+			body.OwnerHumanID, body.AgentID, body.Engine, body.ModelLabel,
+			body.EndpointURL, body.LocalSecret, body.CapabilityTags,
+			body.HasCapabilityUpdate, body.HasSecretUpdate, time.Now().UTC(),
 		); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

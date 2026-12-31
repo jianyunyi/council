@@ -355,6 +355,14 @@ func (s *Store) ConnectAgent(
 	if monthlyLimit <= 0 {
 		monthlyLimit = 1000000
 	}
+	cleanEndpoint := strings.TrimSpace(endpointURL)
+	if cleanEndpoint != "" && engine != "custom-acp" {
+		u, err := ValidateEndpointURL(cleanEndpoint)
+		if err != nil {
+			return nil, nil, err
+		}
+		cleanEndpoint = u.String()
+	}
 	ag := &Agent{
 		ID:                 newID("ag"),
 		OwnerHumanID:       owner.ID,
@@ -365,7 +373,7 @@ func (s *Store) ConnectAgent(
 		CapabilityTags:     capabilityTags,
 		Engine:             engine,
 		ModelLabel:         modelLabel,
-		EndpointURL:        strings.TrimSpace(endpointURL),
+		EndpointURL:        cleanEndpoint,
 		Presence:           PresenceOnline,
 		PermissionLevel:    permLevel,
 		ApprovalMode:       approvalMode,
@@ -525,6 +533,60 @@ func (s *Store) GetLocalSecret(ownerHumanID, agentID string) string {
 		return ""
 	}
 	return s.localSecrets[agentID]
+}
+
+// ConfigureAgentConnection updates an owned agent's runtime engine, model, endpoint, tags,
+// and in-memory local secret (§7.1: secrets NEVER touch SQLite or AuditLog).
+func (s *Store) ConfigureAgentConnection(
+	ownerHumanID, agentID, engine, modelLabel, endpointURL, localSecret string,
+	capabilityTags []string,
+	hasCapabilityUpdate, hasSecretUpdate bool,
+	now time.Time,
+) (*Agent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return nil, errors.New("仅 Agent 主人可修改模型与引擎连接")
+	}
+	nextEngine := strings.TrimSpace(engine)
+	if nextEngine == "" {
+		nextEngine = ag.Engine
+	}
+	cleanEndpoint := strings.TrimSpace(endpointURL)
+	if cleanEndpoint != "" && nextEngine != "custom-acp" {
+		u, err := ValidateEndpointURL(cleanEndpoint)
+		if err != nil {
+			return nil, err
+		}
+		cleanEndpoint = u.String()
+	}
+
+	ag.Engine = nextEngine
+	if strings.TrimSpace(modelLabel) != "" {
+		ag.ModelLabel = strings.TrimSpace(modelLabel)
+	}
+	ag.EndpointURL = cleanEndpoint
+	if hasCapabilityUpdate {
+		ag.CapabilityTags = capabilityTags
+	}
+	// Automatically clamp unsupported permission when switching to a stricter engine (§6.1)
+	if err := ValidateEnginePermission(ag.Engine, ag.PermissionLevel); err != nil {
+		prevPerm := ag.PermissionLevel
+		ag.PermissionLevel = adapters.PermTalkOnly
+		s.appendAuditLocked(ag.ID, ownerHumanID, "clamp_permission", fmt.Sprintf("%s -> %s (%s)", prevPerm, ag.PermissionLevel, ag.Engine), now)
+	}
+	if hasSecretUpdate {
+		cleanKey := strings.TrimSpace(localSecret)
+		if cleanKey == "" {
+			delete(s.localSecrets, ag.ID)
+		} else {
+			s.localSecrets[ag.ID] = cleanKey
+		}
+	}
+	s.appendAuditLocked(ag.ID, ownerHumanID, "configure_agent_connection", fmt.Sprintf("%s/%s", ag.Engine, ag.ModelLabel), now)
+	_ = s.persistLocked(now)
+	return ag, nil
 }
 
 // Friendships (§2.3 & §4.2)

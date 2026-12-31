@@ -1,6 +1,10 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,5 +267,122 @@ func TestSocialMVPAllAcceptanceRules(t *testing.T) {
 	}
 	if reopened.Agents[ag1.ID].Presence != PresenceOffline || !reopened.Agents[ag1.ID].Paused {
 		t.Fatalf("expected owned agent offlined on account deletion")
+	}
+}
+
+func TestAllDocEnginesAndMultiDialectModelConnector(t *testing.T) {
+	specs := DetectLocalEngines()
+	expected := []string{"claude-code", "codex", "gemini-cli", "kimi", "workbuddy", "pi", "custom-acp", "openai-compatible"}
+	gotMap := make(map[string]EngineCapabilitySpec)
+	for _, s := range specs {
+		gotMap[s.ID] = s
+	}
+	for _, id := range expected {
+		if _, ok := gotMap[id]; !ok {
+			t.Fatalf("missing doc engine %q in DetectLocalEngines()", id)
+		}
+	}
+	if err := ValidateEnginePermission("gemini-cli", adapters.PermEditFiles); err != nil {
+		t.Fatalf("expected gemini-cli to allow edit_files, got %v", err)
+	}
+	if err := ValidateEnginePermission("custom-acp", adapters.PermEditFiles); err == nil {
+		t.Fatal("expected custom-acp to disallow edit_files")
+	}
+
+	// OpenAI-compatible mock server (/v1/models & /v1/chat/completions)
+	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-test-openai-999" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]string{{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}},
+			})
+		case "/v1/chat/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]string{"content": "OpenAI 模型响应正常"}}},
+				"usage":   map[string]int{"total_tokens": 42},
+			})
+		}
+	}))
+	defer openaiSrv.Close()
+
+	models, _, dialect, err := FetchAvailableModels(context.Background(), openaiSrv.URL+"/v1", "sk-test-openai-999", "openai-compatible")
+	if err != nil || dialect != "openai" || len(models) != 2 {
+		t.Fatalf("unexpected FetchAvailableModels result: models=%v dialect=%s err=%v", models, dialect, err)
+	}
+
+	// Anthropic mock server (/v1/messages)
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "sk-ant-test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []map[string]string{{"type": "text", "text": "Anthropic 连接正常"}},
+			"usage":   map[string]int{"input_tokens": 12, "output_tokens": 8},
+		})
+	}))
+	defer anthropicSrv.Close()
+
+	reply, d2, _, tok, err := TestAgentConnection(context.Background(), "claude-code", anthropicSrv.URL+"/v1/messages", "claude-sonnet-4-5", "sk-ant-test")
+	if err != nil || d2 != "anthropic" || tok != 20 || !strings.Contains(reply, "Anthropic") {
+		t.Fatalf("unexpected Anthropic test result: reply=%q dialect=%s tok=%d err=%v", reply, d2, tok, err)
+	}
+
+	// Ollama keyless local mock server (/api/tags & /api/chat)
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]string{{"name": "qwen2.5:14b"}},
+			})
+		case "/api/chat":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message":           map[string]string{"content": "Ollama 本地模型已答复"},
+				"prompt_eval_count": 10,
+				"eval_count":        15,
+			})
+		}
+	}))
+	defer ollamaSrv.Close()
+
+	oModels, _, oDialect, err := FetchAvailableModels(context.Background(), ollamaSrv.URL+"/ollama", "", "openai-compatible")
+	if err != nil || oDialect != "ollama" || len(oModels) != 1 || oModels[0] != "qwen2.5:14b" {
+		t.Fatalf("unexpected Ollama model fetch: models=%v dialect=%s err=%v", oModels, oDialect, err)
+	}
+
+	// ConfigureAgentConnection clamps permission & never persists secret to SQLite
+	now := time.Now().UTC()
+	dir := filepath.Join(t.TempDir(), "conn-test")
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hum, _ := st.RegisterHuman("@alice", "爱丽丝", "1", "hi", now)
+	ag, dm, err := st.ConnectAgent(hum.ID, "@bot_a", "阿明", "2", "codex", "gpt-5.2", []string{"行程"}, adapters.PermEditFiles, governance.ModeImportant, "", "", 10000, 100000, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.ConfigureAgentConnection(hum.ID, ag.ID, "openai-compatible", "deepseek-chat", openaiSrv.URL+"/v1", "sk-test-openai-999", []string{"推理"}, true, true, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.PermissionLevel != adapters.PermTalkOnly {
+		t.Fatalf("expected switching to openai-compatible to clamp edit_files -> talk_only, got %s", updated.PermissionLevel)
+	}
+	replyBody, usedTok, est := st.GenerateAgentReply(context.Background(), dm.ID, ag.ID, "帮我看看路线", "", 0)
+	if est || usedTok != 42 || !strings.Contains(replyBody, "OpenAI 模型响应正常") {
+		t.Fatalf("expected live OpenAI mock reply, got body=%q tok=%d est=%v", replyBody, usedTok, est)
+	}
+	dbRaw, _ := os.ReadFile(filepath.Join(dir, "council_social.db"))
+	if strings.Contains(string(dbRaw), "sk-test-openai-999") {
+		t.Fatal("SECURITY FAILURE: configured secret leaked to SQLite")
 	}
 }

@@ -30,6 +30,27 @@ async function req<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   getState: () => req<SocialState>('/api/state'),
   detectEngines: () => req<{ engines: EngineCapabilitySpec[] }>('/api/adapters/detect'),
+  fetchModels: (body: {
+    agent_id?: string;
+    engine: string;
+    endpoint_url: string;
+    local_secret?: string;
+  }) =>
+    req<{ ok: boolean; models: string[]; resolved_url: string; dialect: string }>('/api/adapters/fetch-models', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testConnection: (body: {
+    agent_id?: string;
+    engine: string;
+    endpoint_url: string;
+    model_label: string;
+    local_secret?: string;
+  }) =>
+    req<{ ok: boolean; reply: string; dialect: string; latency_ms: number; token_cost: number }>('/api/adapters/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   seedDemo: () => req<SocialState>('/api/demo/seed', { method: 'POST', body: '{}' }),
   registerHuman: (body: { handle: string; display_name: string; avatar: string; bio: string }) =>
     req<SocialState>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
@@ -56,6 +77,17 @@ export const api = {
 
   updateAgent: (body: Record<string, unknown>) =>
     req<SocialState>('/api/agents/update', { method: 'POST', body: JSON.stringify(body) }),
+  configureAgentConnection: (body: {
+    agent_id: string;
+    engine: string;
+    model_label: string;
+    endpoint_url: string;
+    local_secret?: string;
+    capability_tags?: string[];
+    has_capability_update?: boolean;
+    has_secret_update?: boolean;
+  }) =>
+    req<SocialState>('/api/agents/configure-connection', { method: 'POST', body: JSON.stringify(body) }),
   pauseAllAgents: (paused: boolean) =>
     req<SocialState>('/api/agents/pause-all', { method: 'POST', body: JSON.stringify({ paused }) }),
 

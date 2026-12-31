@@ -256,6 +256,10 @@ export interface EngineCapabilitySpec {
   id: string;
   label: string;
   protocol: string;
+  category?: 'cli' | 'acp' | 'api' | string;
+  default_model?: string;
+  preset_models?: string[];
+  supports_endpoint?: boolean;
   verified: boolean;
   detected: boolean;
   cli_found: boolean;
@@ -274,6 +278,7 @@ export interface SocialState {
   blocked_ids: string[];
   my_agents: Agent[];
   friend_agents: Agent[];
+  agent_has_key?: Record<string, boolean>;
   conversations: Conversation[];
   messages: Message[];
   approvals: ApprovalEnvelope[];

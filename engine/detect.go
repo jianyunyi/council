@@ -10,18 +10,113 @@ import (
 func DetectLocalEngines() []EngineCapabilitySpec {
 	home, _ := os.UserHomeDir()
 	specs := []struct {
-		id       string
-		label    string
-		protocol string
-		cmd      string
-		authDir  string
-		verified bool
+		id               string
+		label            string
+		protocol         string
+		category         string
+		defaultModel     string
+		presetModels     []string
+		supportsEndpoint bool
+		cmd              string
+		authDir          string
+		verified         bool
 	}{
-		{"claude-code", "Claude Code", "acp / claude-agent-sdk", "claude", ".claude", true},
-		{"codex", "Codex CLI", "acp / codex-sdk", "codex", ".codex", true},
-		{"workbuddy", "WorkBuddy", "workbuddy-sdk", "workbuddy", ".workbuddy", false},
-		{"pi", "Pi", "cli-pty", "pi", ".pi", false},
-		{"openai-compatible", "OpenAI 兼容 Endpoint（兜底）", "http-openai-compatible", "", "", true},
+		{
+			id:               "claude-code",
+			label:            "Claude Code",
+			protocol:         "acp / claude-agent-sdk",
+			category:         "cli",
+			defaultModel:     "claude-sonnet-4-5",
+			presetModels:     []string{"claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"},
+			supportsEndpoint: true,
+			cmd:              "claude",
+			authDir:          ".claude",
+			verified:         true,
+		},
+		{
+			id:               "codex",
+			label:            "Codex CLI",
+			protocol:         "acp / codex-sdk",
+			category:         "cli",
+			defaultModel:     "gpt-5.2",
+			presetModels:     []string{"gpt-5.2", "gpt-5-codex", "gpt-4.1", "o3"},
+			supportsEndpoint: true,
+			cmd:              "codex",
+			authDir:          ".codex",
+			verified:         true,
+		},
+		{
+			id:               "gemini-cli",
+			label:            "Gemini CLI",
+			protocol:         "acp / gemini-cli",
+			category:         "cli",
+			defaultModel:     "gemini-2.5-pro",
+			presetModels:     []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+			supportsEndpoint: true,
+			cmd:              "gemini",
+			authDir:          ".gemini",
+			verified:         true,
+		},
+		{
+			id:               "kimi",
+			label:            "Kimi CLI / Moonshot",
+			protocol:         "kimi-cli / openai-compatible",
+			category:         "cli",
+			defaultModel:     "kimi-k2",
+			presetModels:     []string{"kimi-k2", "moonshot-v1-128k"},
+			supportsEndpoint: true,
+			cmd:              "kimi",
+			authDir:          ".kimi",
+			verified:         false,
+		},
+		{
+			id:               "workbuddy",
+			label:            "WorkBuddy",
+			protocol:         "workbuddy-sdk",
+			category:         "cli",
+			defaultModel:     "workbuddy-default",
+			presetModels:     []string{"workbuddy-default"},
+			supportsEndpoint: false,
+			cmd:              "workbuddy",
+			authDir:          ".workbuddy",
+			verified:         false,
+		},
+		{
+			id:               "pi",
+			label:            "Pi",
+			protocol:         "cli-pty",
+			category:         "cli",
+			defaultModel:     "pi-agent",
+			presetModels:     []string{"pi-agent"},
+			supportsEndpoint: false,
+			cmd:              "pi",
+			authDir:          ".pi",
+			verified:         false,
+		},
+		{
+			id:               "custom-acp",
+			label:            "自定义 ACP 引擎",
+			protocol:         "acp-stdio",
+			category:         "acp",
+			defaultModel:     "custom-acp",
+			presetModels:     []string{"custom-acp"},
+			supportsEndpoint: true,
+			cmd:              "acp",
+			authDir:          "",
+			verified:         false,
+		},
+		{
+			id:               "openai-compatible",
+			label:            "云端 / 本机模型 API（兼容全部主流模型）",
+			protocol:         "http-openai-compatible / anthropic / ollama",
+			category:         "api",
+			defaultModel:     "deepseek-chat",
+			presetModels:     []string{"deepseek-chat", "deepseek-reasoner", "gpt-4.1", "claude-3-7-sonnet-latest", "gemini-2.5-pro", "kimi-k2", "qwen3-coder-plus", "glm-4.5", "grok-3"},
+			supportsEndpoint: true,
+			cmd:              "",
+			authDir:          "",
+			verified:         true,
+		},
 	}
 
 	out := make([]EngineCapabilitySpec, 0, len(specs))
@@ -39,14 +134,23 @@ func DetectLocalEngines() []EngineCapabilitySpec {
 			}
 		}
 		detected := s.id == "openai-compatible" || cliFound || authFound
-		status := "未检测到本机登录或 CLI"
-		if s.id == "openai-compatible" {
-			status = "始终可用（仅 talk_only，无文件能力）"
-		} else if detected {
-			if s.verified {
-				status = "已探测本机环境 · 已验证"
+		status := "未检测到本机登录或 CLI（可改走 API Endpoint 接入）"
+		switch s.id {
+		case "openai-compatible":
+			status = "始终可用（支持 DeepSeek / OpenAI / Claude / Gemini / Kimi / Qwen / GLM / Grok / Ollama，仅 talk_only）"
+		case "custom-acp":
+			if cliFound {
+				status = "已探测 acp 命令（规划中 · 可自定义本地命令）"
 			} else {
-				status = "已探测（适配器规划中 / 未实测）"
+				status = "规划中（填写自定义 ACP 命令或路径即可挂载）"
+			}
+		default:
+			if detected {
+				if s.verified {
+					status = "已探测本机环境 · 可直接驱动"
+				} else {
+					status = "已探测本机环境（适配器规划中 / 未实测）"
+				}
 			}
 		}
 		supported, unsupported := EngineSupportedPermissions(s.id)
@@ -54,6 +158,10 @@ func DetectLocalEngines() []EngineCapabilitySpec {
 			ID:                     s.id,
 			Label:                  s.label,
 			Protocol:               s.protocol,
+			Category:               s.category,
+			DefaultModel:           s.defaultModel,
+			PresetModels:           s.presetModels,
+			SupportsEndpoint:       s.supportsEndpoint,
 			Verified:               s.verified,
 			Detected:               detected,
 			CLIFound:               cliFound,
