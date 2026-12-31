@@ -1,0 +1,661 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ArrowUp, AtSign } from 'lucide-react';
+import type { Agent, Human } from '../types';
+import { AvatarOrb } from './AvatarOrb';
+
+export interface MentionOption {
+  id: string;
+  kind: 'human' | 'my_agent' | 'friend_agent';
+  displayName: string;
+  handle: string;
+  avatar?: string;
+  ownerDisplayName?: string;
+  capabilityTags?: string[];
+  badgeText?: string;
+  badgeTone?: 'muted' | 'green' | 'amber';
+  disabled?: boolean;
+}
+
+interface ActiveTrigger {
+  query: string;
+  range: Range;
+  startOffset: number;
+  endOffset: number;
+  node: Text;
+}
+
+interface HighlightRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface PopoverPos {
+  left: number;
+  top?: number;
+  bottom?: number;
+  placement: 'top' | 'bottom';
+}
+
+interface SocialMentionComposerProps {
+  value: string;
+  onChange: (val: string) => void;
+  onSubmit: (payload: { body: string; mentionIds: string[] }) => void;
+  humans: Human[];
+  myAgents: Agent[];
+  friendAgents: Agent[];
+  placeholder?: string;
+  sending?: boolean;
+  replyBanner?: React.ReactNode;
+}
+
+function serializeEditor(root: HTMLElement): { body: string; mentionIds: string[] } {
+  const parts: string[] = [];
+  const mentionIds: string[] = [];
+  const seen = new Set<string>();
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push((node.textContent ?? '').replace(/\u00A0/g, ' ').replace(/\u200B/g, ''));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    const mentionId = el.getAttribute('data-mention-id');
+    const mentionText = el.getAttribute('data-mention');
+    if (mentionId && mentionText) {
+      parts.push(mentionText);
+      if (!seen.has(mentionId)) {
+        seen.add(mentionId);
+        mentionIds.push(mentionId);
+      }
+      return;
+    }
+    if (el.tagName === 'BR') {
+      parts.push('\n');
+      return;
+    }
+    if (el.tagName === 'DIV' || el.tagName === 'P') {
+      if (parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
+        parts.push('\n');
+      }
+      el.childNodes.forEach(walk);
+      return;
+    }
+    el.childNodes.forEach(walk);
+  };
+
+  root.childNodes.forEach(walk);
+  return {
+    body: parts.join('').replace(/\n+$/, ''),
+    mentionIds,
+  };
+}
+
+function createMentionChip(opt: MentionOption): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.contentEditable = 'false';
+  span.setAttribute('data-mention-id', opt.id);
+  span.setAttribute('data-mention', `@${opt.displayName}`);
+  span.className = 'mention-chip';
+  span.textContent = `@${opt.displayName}`;
+  return span;
+}
+
+function placeCaretAtEnd(root: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function detectAtTrigger(root: HTMLElement): ActiveTrigger | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
+  let anchor: Node | null = sel.anchorNode;
+  if (!anchor || !root.contains(anchor)) return null;
+
+  let caretOffset = sel.anchorOffset;
+  if (anchor.nodeType === Node.ELEMENT_NODE) {
+    const el = anchor as Element;
+    const prevChild = caretOffset > 0 ? el.childNodes[caretOffset - 1] : null;
+    if (prevChild && prevChild.nodeType === Node.TEXT_NODE) {
+      anchor = prevChild;
+      caretOffset = (prevChild as Text).textContent?.length ?? 0;
+    } else {
+      return null;
+    }
+  }
+  if (anchor.nodeType !== Node.TEXT_NODE) return null;
+
+  const textNode = anchor as Text;
+  const before = (textNode.textContent ?? '').slice(0, caretOffset).replace(/\u00A0/g, ' ');
+  const mentionMatch = before.match(/(?:^|[\s,.;:!?()[\]{}，。；：！？])([@\uFF20][^\s@\uFF20]*)$/);
+  if (!mentionMatch) return null;
+
+  const fullToken = mentionMatch[1];
+  const startOffset = caretOffset - fullToken.length;
+  const range = document.createRange();
+  range.setStart(textNode, startOffset);
+  range.setEnd(textNode, caretOffset);
+  return {
+    query: fullToken.slice(1),
+    range,
+    startOffset,
+    endOffset: caretOffset,
+    node: textNode,
+  };
+}
+
+export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
+  value,
+  onChange,
+  onSubmit,
+  humans,
+  myAgents,
+  friendAgents,
+  placeholder = '发消息，不 @ 时匹配专长的 AI 会主动接话…',
+  sending = false,
+  replyBanner,
+}) => {
+  const cardRef = useRef<HTMLFormElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const lastEmittedRef = useRef<string>('');
+  const isComposingRef = useRef(false);
+  const activeTriggerRef = useRef<ActiveTrigger | null>(null);
+
+  const [trigger, setTrigger] = useState<ActiveTrigger | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [highlightRect, setHighlightRect] = useState<HighlightRect | null>(null);
+  const [activeFriendCostWarning, setActiveFriendCostWarning] = useState<string>('');
+  const [popoverPos, setPopoverPos] = useState<PopoverPos>({
+    left: 16,
+    bottom: 84,
+    placement: 'top',
+  });
+
+  activeTriggerRef.current = trigger;
+
+  const allOptions = useMemo<MentionOption[]>(() => {
+    const out: MentionOption[] = [];
+    for (const h of humans) {
+      out.push({
+        id: h.id,
+        kind: 'human',
+        displayName: h.display_name,
+        handle: h.handle,
+        avatar: h.avatar,
+        badgeText: '真人',
+        badgeTone: 'muted',
+      });
+    }
+    for (const ag of myAgents) {
+      const remPct =
+        ag.budget.daily_limit_tokens > 0
+          ? Math.max(0, Math.round((1 - ag.budget.daily_used_tokens / ag.budget.daily_limit_tokens) * 100))
+          : 100;
+      out.push({
+        id: ag.id,
+        kind: 'my_agent',
+        displayName: ag.display_name,
+        handle: ag.handle,
+        avatar: ag.avatar,
+        ownerDisplayName: ag.owner_display_name,
+        capabilityTags: ag.capability_tags,
+        badgeText: `余 ${remPct}%`,
+        badgeTone: 'green',
+      });
+    }
+    for (const ag of friendAgents) {
+      out.push({
+        id: ag.id,
+        kind: 'friend_agent',
+        displayName: ag.display_name,
+        handle: ag.handle,
+        avatar: ag.avatar,
+        ownerDisplayName: ag.owner_display_name,
+        capabilityTags: ag.capability_tags,
+        badgeText: ag.allow_friend_mention ? '花对方额度' : '已关闭@',
+        badgeTone: ag.allow_friend_mention ? 'amber' : 'muted',
+        disabled: !ag.allow_friend_mention,
+      });
+    }
+    return out;
+  }, [humans, myAgents, friendAgents]);
+
+  const menuOpen = Boolean(trigger) || manualOpen;
+
+  const filteredOptions = useMemo(() => {
+    if (!menuOpen) return [];
+    const q = (trigger?.query ?? '').trim().toLowerCase();
+    if (!q) return allOptions;
+    return allOptions.filter(
+      (o) =>
+        o.displayName.toLowerCase().includes(q) ||
+        o.handle.toLowerCase().includes(q) ||
+        (o.ownerDisplayName || '').toLowerCase().includes(q) ||
+        (o.capabilityTags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  }, [menuOpen, trigger?.query, allOptions]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [menuOpen, trigger?.query]);
+
+  useEffect(() => {
+    if (activeIndex >= filteredOptions.length && filteredOptions.length > 0) {
+      setActiveIndex(filteredOptions.length - 1);
+    }
+  }, [activeIndex, filteredOptions.length]);
+
+  const updateCaretMeasurements = useCallback((nextTrigger: ActiveTrigger | null) => {
+    const card = cardRef.current;
+    const editor = editorRef.current;
+    if (!card || !nextTrigger) {
+      setHighlightRect(null);
+      if (card) {
+        const cr = card.getBoundingClientRect();
+        setPopoverPos({
+          left: Math.max(12, Math.min(cr.left + 8, window.innerWidth - 296)),
+          bottom: window.innerHeight - cr.top + 8,
+          placement: 'top',
+        });
+      }
+      return;
+    }
+
+    const cardRect = card.getBoundingClientRect();
+    let rangeRect = nextTrigger.range.getBoundingClientRect();
+    if (rangeRect.width === 0 && rangeRect.height === 0) {
+      const fb = editor?.getBoundingClientRect();
+      if (!fb) {
+        setHighlightRect(null);
+        return;
+      }
+      rangeRect = fb;
+    } else {
+      setHighlightRect({
+        left: rangeRect.left - cardRect.left - 4,
+        top: rangeRect.top - cardRect.top - 2,
+        width: rangeRect.width + 8,
+        height: rangeRect.height + 4,
+      });
+    }
+
+    const menuW = 288;
+    const clampedLeft = Math.max(10, Math.min(rangeRect.left - 8, window.innerWidth - menuW - 10));
+    setPopoverPos({
+      left: clampedLeft,
+      bottom: window.innerHeight - rangeRect.top + 8,
+      placement: 'top',
+    });
+  }, []);
+
+  const syncTriggerFromCaret = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const next = detectAtTrigger(editor);
+    setTrigger(next);
+    if (next) setManualOpen(false);
+    updateCaretMeasurements(next);
+  }, [updateCaretMeasurements]);
+
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (value === lastEmittedRef.current) return;
+    lastEmittedRef.current = value;
+    if (!value) {
+      editor.innerHTML = '';
+      setActiveFriendCostWarning('');
+      setTrigger(null);
+      setHighlightRect(null);
+      setManualOpen(false);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (cardRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setTrigger(null);
+      setHighlightRect(null);
+      setManualOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [menuOpen]);
+
+  const emitEditor = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const { body, mentionIds } = serializeEditor(editor);
+    lastEmittedRef.current = body;
+    onChange(body);
+
+    const fNames = mentionIds
+      .map((id) => friendAgents.find((a) => a.id === id))
+      .filter((a): a is Agent => Boolean(a))
+      .map((a) => `@${a.display_name}（${a.owner_display_name} 的 agent）将消耗对方额度`);
+    setActiveFriendCostWarning(fNames.join('；'));
+  }, [onChange, friendAgents]);
+
+  const insertOption = useCallback(
+    (opt: MentionOption) => {
+      if (opt.disabled) return;
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.focus();
+
+      const chip = createMentionChip(opt);
+      const trailingSpace = document.createTextNode('\u00A0');
+      const curTrig = activeTriggerRef.current;
+
+      if (curTrig && editor.contains(curTrig.node)) {
+        const range = document.createRange();
+        range.setStart(curTrig.node, curTrig.startOffset);
+        range.setEnd(curTrig.node, curTrig.endOffset);
+        range.deleteContents();
+        range.insertNode(trailingSpace);
+        range.insertNode(chip);
+        const sel = window.getSelection();
+        if (sel) {
+          const after = document.createRange();
+          after.setStartAfter(trailingSpace);
+          after.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(after);
+        }
+      } else {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+          const range = sel.getRangeAt(0);
+          range.collapse(false);
+          range.insertNode(trailingSpace);
+          range.insertNode(chip);
+          const after = document.createRange();
+          after.setStartAfter(trailingSpace);
+          after.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(after);
+        } else {
+          if ((editor.textContent ?? '') && !(editor.textContent ?? '').endsWith(' ')) {
+            editor.appendChild(document.createTextNode(' '));
+          }
+          editor.appendChild(chip);
+          editor.appendChild(trailingSpace);
+          placeCaretAtEnd(editor);
+        }
+      }
+
+      setTrigger(null);
+      setHighlightRect(null);
+      setManualOpen(false);
+      emitEditor();
+    },
+    [emitEditor]
+  );
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const editor = editorRef.current;
+    if (!editor || sending) return;
+    const { body, mentionIds } = serializeEditor(editor);
+    if (!body.trim()) return;
+    onSubmit({ body: body.trim(), mentionIds });
+    editor.innerHTML = '';
+    lastEmittedRef.current = '';
+    onChange('');
+    setActiveFriendCostWarning('');
+    setTrigger(null);
+    setHighlightRect(null);
+    setManualOpen(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposingRef.current) return;
+    if (menuOpen && filteredOptions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((p) => (p + 1) % filteredOptions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((p) => (p - 1 + filteredOptions.length) % filteredOptions.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const picked = filteredOptions[activeIndex];
+        if (picked && !picked.disabled) insertOption(picked);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTrigger(null);
+        setHighlightRect(null);
+        setManualOpen(false);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+
+  const canSend = value.trim().length > 0 && !sending;
+
+  return (
+    <form
+      ref={cardRef}
+      onSubmit={handleSubmit}
+      className="relative rounded-[22px] bg-[var(--surface-2)] border border-[var(--line)] px-3.5 py-2.5 focus-within:border-[var(--text)]/40 transition-colors"
+    >
+      {replyBanner}
+
+      {activeFriendCostWarning && (
+        <div className="text-[11.5px] text-[var(--amber)] font-medium pb-1.5">{activeFriendCostWarning}</div>
+      )}
+
+      {/* Stretching inline @query highlight overlay (DesignBookmark Mention Picker feel) */}
+      <AnimatePresence>
+        {highlightRect && trigger && (
+          <motion.span
+            key="social-hl"
+            aria-hidden="true"
+            initial={{ opacity: 0, scale: 0.92, ...highlightRect }}
+            animate={{ opacity: 1, scale: 1, ...highlightRect }}
+            exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 620, damping: 42 }}
+            style={{ position: 'absolute', pointerEvents: 'none', zIndex: 0 }}
+            className="rounded-[8px] bg-black/[0.08] dark:bg-white/[0.14]"
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Caret-anchored Fluid Height-Morphing @ Mention Picker */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {menuOpen && (
+              <motion.div
+                ref={popoverRef}
+                role="listbox"
+                aria-label="提及群成员或 Agent"
+                initial={{ opacity: 0, scale: 0.94, y: 8, left: popoverPos.left }}
+                animate={{ opacity: 1, scale: 1, y: 0, left: popoverPos.left }}
+                exit={{ opacity: 0, scale: 0.95, y: 6 }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 520,
+                  damping: 36,
+                  layout: { type: 'spring', stiffness: 520, damping: 38 },
+                }}
+                layout
+                style={{
+                  position: 'fixed',
+                  top: popoverPos.top,
+                  bottom: popoverPos.bottom,
+                  zIndex: 140,
+                }}
+                className="w-[292px] rounded-[18px] bg-[var(--surface)] border border-[var(--line)] p-1.5 shadow-[0_18px_44px_-8px_rgba(0,0,0,0.32)] backdrop-blur-xl overflow-hidden"
+              >
+                <div className="space-y-0.5 max-h-64 overflow-y-auto no-scrollbar">
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {filteredOptions.length === 0 ? (
+                      <motion.div
+                        key="empty-opt"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="px-3 py-2.5 text-[12px] text-[var(--muted)]"
+                      >
+                        没有匹配的群成员或 Agent
+                      </motion.div>
+                    ) : (
+                      filteredOptions.map((opt, idx) => {
+                        const isActive = idx === activeIndex;
+                        return (
+                          <motion.button
+                            key={opt.id}
+                            layout="position"
+                            type="button"
+                            role="option"
+                            aria-selected={isActive}
+                            disabled={opt.disabled}
+                            initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.95 }}
+                            transition={{ type: 'spring', stiffness: 560, damping: 36 }}
+                            onMouseEnter={() => setActiveIndex(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              insertOption(opt);
+                            }}
+                            className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[12px] text-left ${
+                              opt.disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
+                          >
+                            {isActive && (
+                              <motion.span
+                                layoutId="social-mention-active-pill"
+                                transition={{ type: 'spring', stiffness: 580, damping: 38 }}
+                                className="absolute inset-0 rounded-[12px] bg-[var(--fill-2)]"
+                              />
+                            )}
+                            <div className="relative z-10 flex items-center gap-2 min-w-0">
+                              <AvatarOrb
+                                type={opt.kind === 'human' ? 'human' : 'agent'}
+                                name={opt.displayName}
+                                avatar={opt.avatar}
+                                ownerPin={opt.ownerDisplayName}
+                                size={24}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[12.5px] font-semibold text-[var(--text)] truncate">
+                                  {opt.displayName}
+                                  {opt.ownerDisplayName && (
+                                    <span className="font-normal text-[var(--muted)]"> · {opt.ownerDisplayName}</span>
+                                  )}
+                                </div>
+                                {opt.capabilityTags && opt.capabilityTags.length > 0 && (
+                                  <div className="text-[10.5px] text-[var(--muted)] truncate">
+                                    {opt.capabilityTags.slice(0, 2).join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            {opt.badgeText && (
+                              <span
+                                className={`relative z-10 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                                  opt.badgeTone === 'green'
+                                    ? 'bg-[var(--green-soft)] text-[var(--green)]'
+                                    : opt.badgeTone === 'amber'
+                                      ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                                      : 'bg-[var(--fill-1)] text-[var(--muted)]'
+                                }`}
+                              >
+                                {opt.badgeText}
+                              </span>
+                            )}
+                          </motion.button>
+                        );
+                      })
+                    )}
+                  </AnimatePresence>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
+
+      <div className="flex items-end gap-2">
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            if (manualOpen) {
+              setManualOpen(false);
+            } else {
+              updateCaretMeasurements(null);
+              setManualOpen(true);
+              editorRef.current?.focus();
+            }
+          }}
+          title="@ 群成员或 AI 搭子"
+          className="press-scale w-8 h-8 rounded-full hover:bg-[var(--fill-2)] grid place-items-center text-[var(--text-2)] cursor-pointer shrink-0"
+        >
+          <AtSign size={15} />
+        </button>
+
+        <div
+          ref={editorRef}
+          contentEditable
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
+          data-placeholder={placeholder}
+          onInput={() => {
+            syncTriggerFromCaret();
+            if (!isComposingRef.current) emitEditor();
+          }}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            emitEditor();
+            syncTriggerFromCaret();
+          }}
+          onKeyDown={handleKeyDown}
+          onKeyUp={() => syncTriggerFromCaret()}
+          onClick={() => syncTriggerFromCaret()}
+          className="mention-editor relative z-10 flex-1 min-h-[24px] max-h-32 overflow-y-auto bg-transparent text-[13.5px] leading-[1.55] text-[var(--text)] focus:outline-none break-words py-1"
+        />
+
+        <button
+          type="submit"
+          disabled={!canSend}
+          title="发送"
+          className={`springy-go w-8 h-8 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center cursor-pointer shrink-0 ${
+            !canSend ? 'is-idle' : ''
+          }`}
+        >
+          <ArrowUp size={15} strokeWidth={2.3} />
+        </button>
+      </div>
+    </form>
+  );
+};

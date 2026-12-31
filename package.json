@@ -1,15 +1,17 @@
 {
   "name": "council-social",
-  "version": "0.1.0-alpha.1",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite --host 127.0.0.1",
     "build": "vite build",
     "test": "node --test tests/*.mjs && go test -count=1 ./..."
   },
   "dependencies": {
     "@council/core": "file:../council-core",
+    "framer-motion": "^15.0.4",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
