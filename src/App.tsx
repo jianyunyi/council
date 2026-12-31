@@ -234,7 +234,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {tab === 'me' && <MeView state={state} onStateChange={setState} />}
+      {tab === 'me' && (
+        <MeView
+          state={state}
+          dark={dark}
+          onToggleDark={() => setDark((d) => !d)}
+          onStateChange={setState}
+          onOpenOnboarding={() => setShowOnboarding(true)}
+          onJumpTab={(nextTab) => setTab(nextTab)}
+        />
+      )}
 
       <AgentOnboardingModal
         open={showOnboarding}

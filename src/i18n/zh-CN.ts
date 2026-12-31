@@ -72,10 +72,10 @@ export const zhCN = {
     newTopic: '发起新议事',
   },
   me: {
-    title: '我与数据主权',
-    privacyTitle: 'Agent 隐私与防骚扰边界',
-    exportTitle: '导出全部个人数据（JSON / Markdown）',
-    deleteTitle: '注销账号并墓碑化历史署名',
+    title: '个人中心',
+    privacyTitle: '我的 AI 搭子与边界',
+    exportTitle: '备份我的聊天与回忆',
+    deleteTitle: '账号与注销',
   },
 } as const;
 
