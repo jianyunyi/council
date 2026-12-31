@@ -12,7 +12,6 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  Users,
 } from 'lucide-react';
 import { api, rememberLocalKey } from '../api';
 import { t } from '../i18n/zh-CN';
@@ -145,22 +144,6 @@ export const MeView: React.FC<Props> = ({
             <h1 className="text-[22px] font-bold tracking-tight">{t.me.title}</h1>
             <p className="text-[12.5px] text-[var(--muted)] mt-0.5">管理你的个人名片、AI 搭子边界与聊天偏好</p>
           </div>
-          {state.humans.length > 1 && (
-            <MorphSelect
-              value={cur.id}
-              onChange={async (v) => onStateChange(await api.switchHuman(v))}
-              icon={<Users size={14} className="text-[var(--muted)]" />}
-              variant="pill"
-              align="right"
-              options={state.humans
-                .filter((h) => h.status === 'active')
-                .map((h) => ({
-                  value: h.id,
-                  label: `当前账号：${h.display_name}`,
-                  badge: h.handle,
-                }))}
-            />
-          )}
         </div>
 
         {notice && (

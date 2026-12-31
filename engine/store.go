@@ -71,8 +71,6 @@ type Store struct {
 	localSecrets map[string]string
 	// Local AES-256 key kept in 0600 file in HomeDir for encrypting WakeConfig secrets (§5.3)
 	wakeSealKey [32]byte
-	// Ephemeral preview cache for local email verification codes (never persisted)
-	emailCodePreview map[string]string
 }
 
 func newID(prefix string) string {
@@ -114,7 +112,6 @@ func OpenStore(homeDir string) (*Store, error) {
 		WakeConfigs:      make(map[string]*WakeConfig),
 		IdempotencySeen:  make(map[string]string),
 		localSecrets:     make(map[string]string),
-		emailCodePreview: make(map[string]string),
 	}
 	if err := s.initWakeSealKey(); err != nil {
 		_ = db.Close()

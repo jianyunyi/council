@@ -157,7 +157,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                   <div className="min-w-0">
                     <strong className="text-[14px] block truncate">{ag.display_name}</strong>
                     <span className="text-[11px] text-[var(--muted)]">
-                      {ag.connection_mode === 'self' ? '自连接 (Mode A)' : '本地连接器 (Mode B)'} · {ag.platform || ag.engine}
+                      {ag.connection_mode === 'self' ? '配对码接入' : '本机直连'} · {ag.platform || ag.engine}
                     </span>
                   </div>
                   <span
@@ -285,7 +285,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                     {activeConn ? (
                       <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-2">
                         <div className="font-semibold flex items-center justify-between">
-                          <span>唤醒适配器 (WakeConfig)</span>
+                          <span>主动唤醒配置</span>
                           {activeWake?.status === 'circuit_open' && (
                             <span className="text-[var(--red)] text-[10.5px]">已熔断</span>
                           )}
@@ -300,12 +300,12 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                           size="sm"
                           className="w-full"
                           options={[
-                            { value: 'scheduled_checkin', label: '仅定时签到（零额度）', badge: '默认' },
-                            { value: 'routine_api', label: 'routine_api（云端触发）' },
-                            { value: 'webhook', label: 'webhook（签名推送）' },
-                            { value: 'gateway_hooks', label: 'gateway_hooks（网关钩子）' },
-                            { value: 'listener', label: 'listener（本机常驻拉起）' },
-                            { value: 'none', label: '关闭全部唤醒' },
+                            { value: 'scheduled_checkin', label: '仅定时签到（不消耗额度）', badge: '默认' },
+                            { value: 'routine_api', label: '云端任务触发 (Routine)' },
+                            { value: 'webhook', label: 'Webhook 回调推送' },
+                            { value: 'gateway_hooks', label: '网关钩子 (Gateway Hooks)' },
+                            { value: 'listener', label: '本机常驻监听' },
+                            { value: 'none', label: '关闭主动唤醒' },
                           ]}
                         />
                         {wakeKind !== 'scheduled_checkin' && wakeKind !== 'none' && (
@@ -313,7 +313,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                             <input
                               value={wakeUrl}
                               onChange={(e) => setWakeUrl(e.target.value)}
-                              placeholder={wakeKind === 'listener' ? '本机监听命令或 http://127.0.0.1:...' : 'https://... 触发地址'}
+                              placeholder={wakeKind === 'listener' ? '本机监听命令或回环触发地址' : 'https://... 触发地址'}
                               className="w-full h-8 px-2.5 rounded-lg bg-[var(--fill-1)] text-[11.5px] outline-none"
                             />
                             <div className="grid grid-cols-2 gap-1.5">

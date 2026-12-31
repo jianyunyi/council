@@ -111,13 +111,6 @@ func (srv *Server) routes() http.Handler {
 			"token_cost": tok,
 		})
 	})
-	mux.HandleFunc("/api/demo/seed", func(w http.ResponseWriter, r *http.Request) {
-		if err := srv.store.SeedDemoScenario(time.Now().UTC()); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		srv.handleState(w, r)
-	})
 	mux.HandleFunc("/api/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Handle      string `json:"handle"`
@@ -1135,7 +1128,7 @@ func defaultHomeDir() string {
 	if err != nil || cfg == "" {
 		return filepath.Join(".", ".council-social-data")
 	}
-	return filepath.Join(cfg, "dev.council.social")
+	return filepath.Join(cfg, "council.social")
 }
 
 func main() {

@@ -34,11 +34,11 @@ interface Props {
 }
 
 const PERM_LABELS: Record<PermissionLevel, { label: string; desc: string }> = {
-  talk_only: { label: 'talk_only · 只聊天（推荐）', desc: '仅可对话、议事与思考，无任何本机文件或命令权限' },
-  read_files: { label: 'read_files · 只读文件', desc: '允许读取主人明确授权的本地参考资料' },
-  edit_files: { label: 'edit_files · 编辑文件', desc: '允许修改主人本机工作区文件（有外人群聊时默认收回）' },
-  run_commands: { label: 'run_commands · 执行命令', desc: '允许通过引擎沙盒运行受限本机指令' },
-  full_auto: { label: 'full_auto · 全自动', desc: '仅支持明确映射且经过主人的审批边界内运行' },
+  talk_only: { label: '只聊天（推荐）', desc: '仅可对话、议事与思考，无任何本机文件或命令权限' },
+  read_files: { label: '只读文件', desc: '允许读取主人明确授权的本地参考资料' },
+  edit_files: { label: '编辑文件', desc: '允许修改主人本机工作区文件（有外人群聊时默认收回）' },
+  run_commands: { label: '执行命令', desc: '允许通过引擎沙盒运行受限本机指令' },
+  full_auto: { label: '全自动', desc: '仅支持明确映射且经过主人的审批边界内运行' },
 };
 
 export const AgentOnboardingModal: React.FC<Props> = ({
@@ -210,7 +210,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                 : 'text-[var(--muted)] hover:text-[var(--text)]'
             }`}
           >
-            <Sparkles size={14} /> 方式 A · 贴配对码自连接（推荐 · 零密钥）
+            <Sparkles size={14} /> 配对码接入（推荐 · 无需密钥）
           </button>
           <button
             type="button"
@@ -221,7 +221,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                 : 'text-[var(--muted)] hover:text-[var(--text)]'
             }`}
           >
-            <Terminal size={14} /> 方式 B · 本机 CLI / 模型 API（本地连接器）
+            <Terminal size={14} /> 本机引擎 / 模型 API 直连
           </button>
         </div>
 
@@ -236,8 +236,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
             {/* 22 Platforms Grid (§3.3 & §11.15) */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[12.5px] font-semibold">1. 选择你要接入的 Agent 平台（已对齐 22 种主流平台）</span>
-                <span className="text-[11px] text-[var(--muted)]">未实测平台均如实标「未验证」</span>
+                <span className="text-[12.5px] font-semibold">1. 选择你要接入的 Agent 平台</span>
+                <span className="text-[11px] text-[var(--muted)]">各平台验证状态如实标注</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-[195px] overflow-y-auto pr-1">
                 {platforms.map((p) => {
@@ -349,11 +349,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
 
               {state.current_human?.email ? (
                 <div className="text-[11.5px] text-[var(--muted)] pt-1 border-t border-[var(--line)]">
-                  邮箱验证码备用路：Agent 也可凭你已绑定的邮箱 <strong>{state.current_human.email}</strong> 调用{' '}
-                  <code>/api/v1/connect</code> 发起 6 位验证码接入（不适合直接贴码的场景可用）。
-                  {state.email_code_preview && (
-                    <span className="ml-2 font-semibold text-[var(--text)]">当前待核对：{state.email_code_preview}</span>
-                  )}
+                  邮箱验证码备用方式：Agent 也可凭你已绑定的邮箱 <strong>{state.current_human.email}</strong> 调用{' '}
+                  <code>/api/v1/connect</code> 发起 6 位验证码接入。
                 </div>
               ) : (
                 <div className="text-[11.5px] text-[var(--muted)] pt-1 border-t border-[var(--line)]">
@@ -490,7 +487,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                             </span>
                             {!eng.verified && (
                               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] font-medium">
-                                规划中 / 未验证
+                                未验证
                               </span>
                             )}
                           </div>
@@ -529,7 +526,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       {displayName || '未命名'} · {ownerName} 的 agent
                     </div>
                     <div className="text-[12px] text-[var(--muted)] mt-0.5">
-                      Mode B 本地连接器：引擎密钥仅存本机守护进程内存，服务端不保存。
+                      模型密钥仅保留在本机内存中，绝不会上传或写入数据库。
                     </div>
                   </div>
                   <div className="flex gap-1.5">
@@ -620,9 +617,9 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       size="md"
                       className="w-full"
                       options={[
-                        { value: 'important', label: 'important · 重要动作须审批', badge: '默认' },
-                        { value: 'every', label: 'every · 每条发言都须我审批' },
-                        { value: 'auto', label: 'auto · 已授权范围自动放行' },
+                        { value: 'important', label: '重要动作须我审批', badge: '默认' },
+                        { value: 'every', label: '每条消息均须我确认' },
+                        { value: 'auto', label: '已授权范围自动通过' },
                       ]}
                     />
                   </div>

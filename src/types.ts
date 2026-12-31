@@ -353,7 +353,6 @@ export interface SocialState {
   connections?: AgentConnectionSummary[];
   wake_configs?: WakeConfigSummary[];
   inbox_pending?: Record<string, number>;
-  email_code_preview?: string;
   created_pairing?: CreatedPairingInfo;
   conversations: Conversation[];
   messages: Message[];

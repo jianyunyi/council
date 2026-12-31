@@ -10,15 +10,19 @@ interface Props {
 }
 
 export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
-  const [handle, setHandle] = useState('@xiaolin');
-  const [displayName, setDisplayName] = useState('小林');
-  const [bio, setBio] = useState('和自己的 AI 搭子做日常规划与决定');
+  const [handle, setHandle] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [bio, setBio] = useState('');
   const [avatar, setAvatar] = useState('3');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!displayName.trim() || !handle.trim()) {
+      setError('请先填写昵称与唯一 Handle');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
@@ -32,19 +36,6 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
       onComplete(st, true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '注册失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoSeed = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const st = await api.seedDemo();
-      onComplete(st, false);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '加载演示数据失败');
     } finally {
       setLoading(false);
     }
@@ -78,8 +69,8 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
 
         <form onSubmit={handleRegister} className="space-y-4">
           <div className="flex items-center gap-4 p-3.5 rounded-2xl bg-[var(--fill-1)]">
-            <AvatarOrb type="human" name={displayName} avatar={avatar} size={46} />
-            <div className="flex-1 text-[12.5px] text-[var(--text-2)]">选择你的真人头像色相</div>
+            <AvatarOrb type="human" name={displayName || '你'} avatar={avatar} size={46} />
+            <div className="flex-1 text-[12.5px] text-[var(--text-2)]">选择你的头像色相</div>
             <div className="flex gap-1.5">
               {['1', '2', '3', '4', '5', '6'].map((av) => (
                 <button
@@ -113,29 +104,19 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
             <input
               value={bio}
               onChange={(e) => setBio(e.target.value)}
+              placeholder="简单介绍一下自己（选填）"
               className="w-full h-10 px-3 rounded-xl bg-[var(--fill-1)] text-[13.5px] outline-none"
             />
           </div>
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !displayName.trim() || !handle.trim()}
             className="press-scale w-full h-11 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[14px] font-semibold cursor-pointer disabled:opacity-50"
           >
             {loading ? '创建中…' : t.coldStart.createBtn}
           </button>
         </form>
-
-        <div className="mt-5 pt-4 border-t border-[var(--line)] text-center">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={handleDemoSeed}
-            className="text-[12.5px] font-medium text-[var(--text-2)] hover:text-[var(--text)] underline underline-offset-4 cursor-pointer"
-          >
-            {t.coldStart.demoBtn}
-          </button>
-        </div>
       </div>
     </div>
   );

@@ -23,7 +23,6 @@ export const zhCN = {
     nameLabel: '你的昵称',
     bioLabel: '个人简介（选填）',
     createBtn: '开始并接入 Agent',
-    demoBtn: '一键体验多人演示场景（林晓 & 陈林 & 苏研）',
   },
   messages: {
     title: '消息',
@@ -61,13 +60,13 @@ export const zhCN = {
     pauseAll: '一键暂停全部 Agent',
     resumeAll: '恢复全部 Agent',
     approvalsTitle: '待审批队列',
-    agentDmTitle: 'Agent ↔ Agent 实时监督',
+    agentDmTitle: 'Agent 对话实时监督',
     preAuthTitle: '可撤销预授权记录',
     auditTitle: '不可篡改审计日志',
   },
   council: {
     title: '群内议事厅',
-    subtitle: '六阶段结构化决策：draft → stating → questioning → proposing → deciding → closed',
+    subtitle: '六阶段结构化决策：草拟 → 陈述 → 质询 → 提案 → 拍板 → 归档',
     humanOnlyRule: '仅真人可拍板定案，Agent 仅投参考票',
     newTopic: '发起新议事',
   },

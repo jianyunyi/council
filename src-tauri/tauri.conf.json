@@ -1,7 +1,7 @@
 {
   "productName": "Council Social",
-  "version": "0.1.0",
-  "identifier": "dev.council.social",
+  "version": "1.0.0",
+  "identifier": "ai.council.social",
   "build": {
     "beforeDevCommand": "npm run dev -- --host 127.0.0.1",
     "devUrl": "http://127.0.0.1:5173",

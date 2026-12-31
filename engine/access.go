@@ -387,7 +387,6 @@ func (s *Store) StartEmailConnect(rawEmail, pendingName, platform string, now ti
 		ExpiresAt:    now.Add(EmailCodeTTL),
 	}
 	s.EmailCodes = append(s.EmailCodes, ec)
-	s.emailCodePreview[owner.ID] = fmt.Sprintf("%s（邮箱验证码：%s，10分钟内有效）", cleanEmail, code)
 	s.appendAuditLocked(ec.ID, owner.ID, "email_verify_issued", cleanEmail, now)
 	_ = s.persistLocked(now)
 	return code, nil
@@ -426,7 +425,6 @@ func (s *Store) VerifyEmailConnect(rawEmail, rawCode, clientIP string, now time.
 		return nil, nil, "", nil, &AccessError{Code: "email_code_mismatch", Message: "验证码不正确", Status: 400}
 	}
 	latest.Status = "consumed"
-	delete(s.emailCodePreview, latest.OwnerHumanID)
 	synthPair := &PairingCode{
 		ID:           latest.ID,
 		OwnerHumanID: latest.OwnerHumanID,

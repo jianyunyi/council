@@ -14,7 +14,7 @@ interface Props {
 }
 
 const PHASES: Array<{ key: CouncilPhase; label: string }> = [
-  { key: 'draft', label: '1. draft' },
+  { key: 'draft', label: '1. 草拟' },
   { key: 'stating', label: '2. 陈述' },
   { key: 'questioning', label: '3. 质询' },
   { key: 'proposing', label: '4. 提案' },
@@ -274,7 +274,7 @@ export const CouncilView: React.FC<Props> = ({
             {/* Phase 1: DRAFT */}
             {activeCouncil.phase === 'draft' && (
               <div className="p-5 rounded-2xl border border-[var(--line)] space-y-3">
-                <div className="text-[14px] font-bold">准备开场（Draft）</div>
+                <div className="text-[14px] font-bold">准备开场</div>
                 <p className="text-[13px] text-[var(--text-2)]">
                   确认参会 Agent 后，进入「陈述」阶段：每个参会 Agent 将独立发表「立场 + 依据 + 不确定项」。
                 </p>
@@ -744,7 +744,7 @@ export const CouncilView: React.FC<Props> = ({
               type="submit"
               className="w-full h-9 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[13px] font-semibold cursor-pointer"
             >
-              创建议事（Draft）
+              发起议事
             </button>
           </form>
         </div>

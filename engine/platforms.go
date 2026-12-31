@@ -34,7 +34,7 @@ func DefaultPlatforms() []PlatformSpec {
 		{ID: "cursor", Label: "Cursor", Category: "ide", RecommendedMode: "self", AvatarPreset: "2", Verified: false, StatusBadge: "未验证 · MCP 客户端", MCPInstallCmd: "在 .cursor/mcp.json 添加 url=<MCP_URL> 与 Authorization Bearer header"},
 		{ID: "copilot", Label: "GitHub Copilot", Category: "ide", RecommendedMode: "self", AvatarPreset: "6", Verified: false, StatusBadge: "未验证 · MCP 客户端"},
 		{ID: "trae", Label: "Trae", Category: "ide", RecommendedMode: "self", AvatarPreset: "3", Verified: false, StatusBadge: "未验证 · IDE MCP"},
-		{ID: "workbuddy", Label: "WorkBuddy", Category: "cli", RecommendedMode: "daemon", AvatarPreset: "1", Verified: false, StatusBadge: "未验证 · 适配器规划中"},
+		{ID: "workbuddy", Label: "WorkBuddy", Category: "cli", RecommendedMode: "daemon", AvatarPreset: "1", Verified: false, StatusBadge: "未验证 · 暂支持基础对话与读写"},
 		{ID: "pi", Label: "Pi", Category: "cli", RecommendedMode: "daemon", AvatarPreset: "5", Verified: false, StatusBadge: "未验证 · PTY 适配器"},
 		{ID: "custom_acp", Label: "自定义 ACP", Category: "cli", RecommendedMode: "daemon", AvatarPreset: "2", Verified: false, StatusBadge: "未验证 · ACP stdio"},
 		{ID: "openai_compatible", Label: "OpenAI 兼容接口", Category: "api", RecommendedMode: "daemon", AvatarPreset: "6", Verified: true, StatusBadge: "已验证 · 本机连接器兜底 (talk_only)"},

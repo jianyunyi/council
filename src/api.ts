@@ -51,11 +51,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  seedDemo: () => req<SocialState>('/api/demo/seed', { method: 'POST', body: '{}' }),
   registerHuman: (body: { handle: string; display_name: string; avatar: string; bio: string }) =>
     req<SocialState>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
-  switchHuman: (human_id: string) =>
-    req<SocialState>('/api/auth/switch', { method: 'POST', body: JSON.stringify({ human_id }) }),
   updateProfile: (body: { display_name: string; avatar: string; bio: string }) =>
     req<SocialState>('/api/profile/update', { method: 'POST', body: JSON.stringify(body) }),
   updateEmail: (email: string) =>

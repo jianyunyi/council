@@ -259,7 +259,6 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 		"connections":         connections,
 		"wake_configs":        wakeConfigs,
 		"inbox_pending":       inboxPending,
-		"email_code_preview":  s.emailCodePreview[s.CurrentHumanID],
 		"conversations":    conversations,
 		"messages":         messages,
 		"approvals":        approvals,

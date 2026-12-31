@@ -140,16 +140,16 @@ func DetectLocalEngines() []EngineCapabilitySpec {
 			status = "始终可用（支持 DeepSeek / OpenAI / Claude / Gemini / Kimi / Qwen / GLM / Grok / Ollama，仅 talk_only）"
 		case "custom-acp":
 			if cliFound {
-				status = "已探测 acp 命令（规划中 · 可自定义本地命令）"
+				status = "已探测 acp 命令 · 未验证（可自定义本地命令）"
 			} else {
-				status = "规划中（填写自定义 ACP 命令或路径即可挂载）"
+				status = "未验证（填写自定义 ACP 命令或路径即可挂载）"
 			}
 		default:
 			if detected {
 				if s.verified {
 					status = "已探测本机环境 · 可直接驱动"
 				} else {
-					status = "已探测本机环境（适配器规划中 / 未实测）"
+					status = "已探测本机环境 · 未验证"
 				}
 			}
 		}

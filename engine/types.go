@@ -262,8 +262,8 @@ func EngineSupportedPermissions(engineID string) ([]adapters.PermissionLevel, ma
 		return []adapters.PermissionLevel{
 			adapters.PermTalkOnly, adapters.PermReadFiles, adapters.PermEditFiles,
 		}, map[string]string{
-			string(adapters.PermRunCommands): "Kimi CLI 命令执行权限尚未实测，已禁用",
-			string(adapters.PermFullAuto):    "Kimi CLI 全自动权限尚未实测，已禁用",
+			string(adapters.PermRunCommands): "当前版本暂未开放 Kimi CLI 命令执行权限",
+			string(adapters.PermFullAuto):    "当前版本暂未开放 Kimi CLI 全自动权限",
 		}
 	case "workbuddy":
 		return []adapters.PermissionLevel{
@@ -276,9 +276,9 @@ func EngineSupportedPermissions(engineID string) ([]adapters.PermissionLevel, ma
 		return []adapters.PermissionLevel{
 			adapters.PermTalkOnly, adapters.PermReadFiles,
 		}, map[string]string{
-			string(adapters.PermEditFiles):   "尚未实测文件写入权限映射，已禁用",
-			string(adapters.PermRunCommands): "尚未实测命令执行权限映射，已禁用",
-			string(adapters.PermFullAuto):    "尚未实测全自动权限映射，已禁用",
+			string(adapters.PermEditFiles):   "当前版本暂未开放文件写入权限",
+			string(adapters.PermRunCommands): "当前版本暂未开放命令执行权限",
+			string(adapters.PermFullAuto):    "当前版本暂未开放全自动权限",
 		}
 	case "custom-acp":
 		return []adapters.PermissionLevel{
