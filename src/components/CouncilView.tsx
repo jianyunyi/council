@@ -110,7 +110,7 @@ export const CouncilView: React.FC<Props> = ({
   return (
     <div className="flex-1 min-w-0 min-h-0 flex gap-3">
       {/* Left Council Sessions List */}
-      <div className="w-[280px] shrink-0 rounded-[22px] bg-[var(--surface)] flex flex-col overflow-hidden">
+      <div className="w-[280px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] flex flex-col overflow-hidden">
         <div className="px-5 pt-[18px] pb-3 flex items-center justify-between">
           <span className="text-[18px] font-bold tracking-tight">{t.council.title}</span>
           <button
@@ -157,7 +157,7 @@ export const CouncilView: React.FC<Props> = ({
       </div>
 
       {/* Main Council Stage */}
-      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] overflow-y-auto p-7">
+      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] overflow-y-auto p-7">
         {!activeCouncil ? (
           <div className="max-w-[680px] mx-auto py-14 text-center space-y-3">
             <h2 className="text-[22px] font-bold">{t.council.title}</h2>
@@ -190,16 +190,22 @@ export const CouncilView: React.FC<Props> = ({
               <h1 className="text-[24px] font-bold tracking-tight">{activeCouncil.topic}</h1>
 
               <div className="flex flex-wrap gap-1.5 mt-3">
-                {PHASES.map((ph) => {
+                {PHASES.map((ph, idx) => {
+                  const curIdx = PHASES.findIndex((p) => p.key === activeCouncil.phase);
                   const isCur = activeCouncil.phase === ph.key;
+                  const isDone = curIdx > idx && activeCouncil.phase !== 'aborted';
                   return (
                     <span
                       key={ph.key}
-                      className={`px-3 py-1 rounded-full text-[12px] font-semibold ${
-                        isCur ? 'bg-[var(--inverse)] text-[var(--on-inverse)]' : 'bg-[var(--fill-1)] text-[var(--muted)]'
+                      className={`px-3 py-1 rounded-full text-[12px] font-semibold transition-colors ${
+                        isCur
+                          ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                          : isDone
+                            ? 'bg-[var(--green-soft)] text-[var(--green)]'
+                            : 'bg-[var(--fill-1)] text-[var(--muted)]'
                       }`}
                     >
-                      {ph.label}
+                      {isDone ? `✓ ${ph.label}` : ph.label}
                     </span>
                   );
                 })}
@@ -516,10 +522,10 @@ export const CouncilView: React.FC<Props> = ({
                           isSelected ? 'border-[var(--text)] bg-[var(--fill-1)]' : 'border-[var(--line)] bg-[var(--surface-2)]'
                         } space-y-2`}
                       >
-                        <div className="flex items-center justify-between">
-                          <strong className="text-[14px]">{prop.title}</strong>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--fill-1)]">
-                            Agent 参考票：{prop.agent_votes?.length || 0}（不计入决定）
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <strong className="text-[14px] leading-snug flex-1 min-w-[160px]">{prop.title}</strong>
+                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--fill-1)] text-[var(--text-2)] whitespace-nowrap shrink-0 tabular-nums">
+                            参考票 {prop.agent_votes?.length || 0} · 不计入决定
                           </span>
                         </div>
                         <p className="text-[12.5px] text-[var(--text-2)]">{prop.summary}</p>

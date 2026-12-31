@@ -101,10 +101,13 @@ export const App: React.FC = () => {
       {/* Slim Minimal Editorial Rail with Iconists Codex Monochrome Animated Icons */}
       <aside
         aria-label="主导航"
-        className="w-[64px] shrink-0 rounded-[22px] bg-[var(--surface)] py-3.5 px-2 flex flex-col items-center justify-between"
+        className="w-[64px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] py-3.5 px-2 flex flex-col items-center justify-between z-20"
       >
         <div className="flex flex-col items-center gap-[18px]">
-          <div className="w-[34px] h-[34px] rounded-[11px] bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center font-extrabold text-[15px]">
+          <div
+            title="Council Social"
+            className="w-[34px] h-[34px] rounded-[11px] bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center font-extrabold text-[15px] tracking-tight"
+          >
             C
           </div>
 
@@ -123,7 +126,7 @@ export const App: React.FC = () => {
                   type="button"
                   title={label}
                   onClick={() => setTab(id)}
-                  className={`group relative w-11 h-11 rounded-[14px] grid place-items-center transition-colors cursor-pointer ${
+                  className={`group relative w-11 h-11 rounded-[14px] grid place-items-center transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-[var(--fill-2)] text-[var(--text)]'
                       : 'text-[var(--muted)] hover:bg-[var(--fill-1)] hover:text-[var(--text)]'
@@ -137,27 +140,33 @@ export const App: React.FC = () => {
                     />
                   )}
                   <Icon size={18} active={active} />
+                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-[calc(100%+10px)] px-2.5 py-1 rounded-lg bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-medium whitespace-nowrap shadow-md z-40">
+                    {label}
+                  </span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex flex-col items-center gap-2 pt-2 border-t border-[var(--line)]">
           <button
             type="button"
             title={t.theme.toggle}
             onClick={() => setDark((d) => !d)}
-            className="w-11 h-11 rounded-[14px] grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-1)] hover:text-[var(--text)] cursor-pointer"
+            className="group relative w-11 h-11 rounded-[14px] grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-1)] hover:text-[var(--text)] transition-colors cursor-pointer"
           >
             {dark ? <Sun size={17} /> : <Moon size={17} />}
+            <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-[calc(100%+10px)] px-2.5 py-1 rounded-lg bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-medium whitespace-nowrap shadow-md z-40">
+              {dark ? t.theme.light : t.theme.dark}
+            </span>
           </button>
 
           <button
             type="button"
             title={`${state.current_human.display_name}（${t.nav.me}）`}
             onClick={() => setTab('me')}
-            className={`w-11 h-11 rounded-[14px] grid place-items-center cursor-pointer ${
+            className={`group relative w-11 h-11 rounded-[14px] grid place-items-center transition-colors cursor-pointer ${
               tab === 'me' ? 'bg-[var(--fill-2)]' : 'hover:bg-[var(--fill-1)]'
             }`}
           >
@@ -167,6 +176,9 @@ export const App: React.FC = () => {
               avatar={state.current_human.avatar || '3'}
               size={30}
             />
+            <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-[calc(100%+10px)] px-2.5 py-1 rounded-lg bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-medium whitespace-nowrap shadow-md z-40">
+              {state.current_human.display_name}
+            </span>
           </button>
         </div>
       </aside>

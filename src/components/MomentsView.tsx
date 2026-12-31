@@ -97,7 +97,7 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
   return (
     <div className="flex-1 min-w-0 min-h-0 flex gap-3">
       {/* Left: Friend Moments Directory & Settings Switcher */}
-      <div className="w-[290px] shrink-0 rounded-[22px] bg-[var(--surface)] flex flex-col overflow-hidden">
+      <div className="w-[290px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] flex flex-col overflow-hidden">
         <div className="px-5 pt-[18px] pb-3 flex items-center justify-between">
           <span className="text-[18px] font-bold tracking-tight">{t.moments.title}</span>
           <button
@@ -172,7 +172,7 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
       </div>
 
       {/* Main Feed or Personal Moments Settings */}
-      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] overflow-y-auto p-6">
+      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] overflow-y-auto p-6">
         <div className="max-w-[740px] mx-auto space-y-5">
           {showSettings ? (
             <div className="space-y-4">
@@ -373,16 +373,23 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
                   {media.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {media.map((item, idx) => (
-                        <div key={idx} className="relative w-16 h-16 rounded-xl overflow-hidden border border-[var(--line)] bg-[var(--surface-2)] grid place-items-center text-[11px] font-semibold">
+                        <div
+                          key={idx}
+                          className={`relative w-16 h-16 rounded-xl overflow-hidden border border-[var(--line)] grid place-items-end p-1.5 text-[10.5px] font-semibold ${
+                            item.startsWith('data:image') ? 'bg-[var(--surface-2)]' : `photo-art-${idx % 6} text-white`
+                          }`}
+                        >
                           {item.startsWith('data:image') ? (
-                            <img src={item} alt="" className="w-full h-full object-cover" />
+                            <img src={item} alt="" className="absolute inset-0 w-full h-full object-cover" />
                           ) : (
-                            <span className="px-1 text-center">{item}</span>
+                            <span className="relative z-10 px-1.5 py-0.5 rounded-md bg-black/25 backdrop-blur-xs truncate max-w-full">
+                              {item}
+                            </span>
                           )}
                           <button
                             type="button"
                             onClick={() => setMedia((prev) => prev.filter((_, i) => i !== idx))}
-                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white grid place-items-center cursor-pointer"
+                            className="absolute top-0.5 right-0.5 z-20 w-4 h-4 rounded-full bg-black/70 text-white grid place-items-center cursor-pointer"
                           >
                             <X size={10} />
                           </button>
@@ -482,12 +489,16 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
                                 {m.media.map((img, i) => (
                                   <div
                                     key={i}
-                                    className="aspect-square rounded-xl overflow-hidden bg-[var(--fill-2)] grid place-items-center text-[11.5px] font-semibold text-[var(--text-2)]"
+                                    className={`relative aspect-square rounded-2xl overflow-hidden flex items-end p-2.5 text-[11.5px] font-semibold ${
+                                      img.startsWith('data:image')
+                                        ? 'bg-[var(--fill-2)] border border-[var(--line)]'
+                                        : `photo-art-${i % 6} text-white`
+                                    }`}
                                   >
                                     {img.startsWith('data:image') ? (
-                                      <img src={img} alt="" className="w-full h-full object-cover" />
+                                      <img src={img} alt="" className="absolute inset-0 w-full h-full object-cover" />
                                     ) : (
-                                      img
+                                      <span className="px-2 py-0.5 rounded-full bg-black/25 backdrop-blur-xs">{img}</span>
                                     )}
                                   </div>
                                 ))}

@@ -55,7 +55,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
   return (
     <div className="flex-1 min-w-0 min-h-0 flex gap-3">
       {/* Left Directory Column */}
-      <div className="w-[310px] shrink-0 rounded-[22px] bg-[var(--surface)] flex flex-col overflow-hidden">
+      <div className="w-[310px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] flex flex-col overflow-hidden">
         <div className="px-5 pt-[18px] pb-3 flex items-center justify-between gap-2">
           <span className="text-[18px] font-bold tracking-tight">{t.contacts.title}</span>
           <div className="flex gap-1.5">
@@ -207,7 +207,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
       </div>
 
       {/* Right Detail / Add Friend Canvas */}
-      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] overflow-y-auto p-7">
+      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] overflow-y-auto p-7">
         <div className="max-w-[760px] mx-auto space-y-5">
           {error && <div className="p-3 rounded-xl bg-[var(--red-soft)] text-[var(--red)] text-[12.5px]">{error}</div>}
           {notice && <div className="p-3 rounded-xl bg-[var(--green-soft)] text-[var(--green)] text-[12.5px]">{notice}</div>}

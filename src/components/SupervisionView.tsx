@@ -33,7 +33,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
   };
 
   return (
-    <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] overflow-y-auto p-7">
+    <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] overflow-y-auto p-7">
       <div className="max-w-[920px] mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -72,7 +72,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                 : 0;
             const offlineQueue = state.offline_queues?.[ag.id] || [];
             return (
-              <div key={ag.id} className="p-4 rounded-[20px] bg-[var(--fill-1)] space-y-2.5">
+              <div key={ag.id} className="p-4 rounded-[20px] bg-[var(--surface-2)] border border-[var(--line)] space-y-2.5">
                 <div className="flex items-center justify-between">
                   <strong className="text-[14px]">{ag.display_name}</strong>
                   <span
@@ -88,7 +88,7 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                   </span>
                 </div>
 
-                <div className="text-[20px] font-bold tracking-tight">
+                <div className="text-[20px] font-bold tracking-tight tabular-nums">
                   {ag.budget.daily_used_tokens.toLocaleString()}{' '}
                   <span className="text-[12px] font-normal text-[var(--muted)]">
                     / {ag.budget.daily_limit_tokens.toLocaleString()}

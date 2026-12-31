@@ -34,7 +34,7 @@ export const MeView: React.FC<Props> = ({ state, onStateChange }) => {
   };
 
   return (
-    <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] overflow-y-auto p-7">
+    <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] overflow-y-auto p-7">
       <div className="max-w-[780px] mx-auto space-y-5">
         <div className="flex items-center justify-between">
           <h1 className="text-[24px] font-bold tracking-tight">{t.me.title}</h1>

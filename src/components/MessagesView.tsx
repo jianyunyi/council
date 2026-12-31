@@ -27,6 +27,27 @@ interface Props {
   onOpenOnboarding: () => void;
 }
 
+function renderMessageBody(body: string, isMeBubble: boolean) {
+  const parts = body.split(/(@[\u4e00-\u9fa5A-Za-z0-9_-]+)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('@') && part.length > 1) {
+      return (
+        <span
+          key={idx}
+          className={`inline-block px-1.5 py-0.2 rounded-md font-semibold mx-0.5 ${
+            isMeBubble
+              ? 'bg-white/18 text-[var(--on-inverse)]'
+              : 'bg-[var(--fill-2)] text-[var(--text)]'
+          }`}
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 export const MessagesView: React.FC<Props> = ({
   state,
   activeConvId,
@@ -186,7 +207,7 @@ export const MessagesView: React.FC<Props> = ({
   return (
     <div className="flex-1 min-w-0 min-h-0 flex gap-3">
       {/* Left Conversation List */}
-      <div className="w-[300px] shrink-0 rounded-[22px] bg-[var(--surface)] flex flex-col overflow-hidden">
+      <div className="w-[300px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] flex flex-col overflow-hidden">
         <div className="px-5 pt-[18px] pb-3 flex items-center justify-between gap-2">
           <span className="text-[18px] font-bold tracking-tight">{t.messages.title}</span>
           <button
@@ -274,7 +295,7 @@ export const MessagesView: React.FC<Props> = ({
       </div>
 
       {/* Main Conversation Stream */}
-      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] flex flex-col overflow-hidden relative">
+      <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] flex flex-col overflow-hidden relative">
         {!activeConv ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
             <p className="text-[15px] font-semibold mb-1.5">选择一个会话，或立即开始</p>
@@ -307,14 +328,14 @@ export const MessagesView: React.FC<Props> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-[12px] text-[var(--muted)] truncate">
+                  <div className="text-[12px] text-[var(--muted)] truncate mt-0.5">
                     {activeConv.type === 'group'
                       ? `${activeConv.members.length} 位成员 · ${
-                          activeConv.settings.agent_auto_reply ? t.messages.autoCollabOn : t.messages.defaultAntiSpamHint
-                        }`
+                          activeConv.members.filter((m) => m.member_type === 'human').length
+                        } 真人 · ${activeConv.members.filter((m) => m.member_type === 'agent').length} AI`
                       : activeConv.type === 'dm_agent_agent'
                         ? '双方主人实时可见 · 随时可插话或一键叫停'
-                        : '直接对话，一切消耗与权限归主人控制'}
+                        : '直接对话 · 消耗与权限由主人监管'}
                   </div>
                 </div>
               </div>
@@ -418,7 +439,7 @@ export const MessagesView: React.FC<Props> = ({
                     <div key={msg.id} className="flex justify-end">
                       <div className="max-w-[72%] flex flex-col items-end gap-1">
                         <div className="px-4 py-2.5 rounded-[20px] rounded-br-[6px] bg-[var(--inverse)] text-[var(--on-inverse)] text-[13.5px] leading-relaxed">
-                          {msg.body}
+                          {renderMessageBody(msg.body, true)}
                         </div>
                       </div>
                     </div>
@@ -426,7 +447,7 @@ export const MessagesView: React.FC<Props> = ({
                 }
 
                 return (
-                  <div key={msg.id} className="flex items-end gap-2.5 max-w-[78%]">
+                  <div key={msg.id} className="flex items-end gap-2.5 max-w-[80%]">
                     <AvatarOrb
                       type={msg.sender_type === 'agent' ? 'agent' : 'human'}
                       name={ag?.display_name || hum?.display_name || msg.sender_label}
@@ -437,7 +458,9 @@ export const MessagesView: React.FC<Props> = ({
                     <div className="min-w-0 relative">
                       <div className="flex items-center gap-2 text-[12px] text-[var(--text-2)] mb-1">
                         <strong className="text-[var(--text)] font-semibold">{msg.sender_label}</strong>
-                        <span>{new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                        <span className="tabular-nums text-[11px] text-[var(--muted)]">
+                          {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
                         {msg.sender_type === 'agent' && (
                           <button
                             type="button"
@@ -456,42 +479,66 @@ export const MessagesView: React.FC<Props> = ({
                             : 'bg-[var(--surface-2)] border border-[var(--line)]'
                         }`}
                       >
-                        {msg.body}
+                        {renderMessageBody(msg.body, false)}
                       </div>
 
                       {/* §3 Hard Constraint: Every agent message bubble can open "这条怎么来的" */}
                       {msg.sender_type === 'agent' && msg.meta && (
-                        <div className="mt-1.5 flex items-center gap-2">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                          <span className="truncate">
+                            由 @{msg.meta.triggered_by_name || '主人'} · {msg.meta.model_label || msg.meta.engine} ·{' '}
+                            <span className="tabular-nums">{msg.meta.token_cost || 0}</span> tokens
+                            {msg.meta.token_estimated ? '（估算）' : ''}
+                          </span>
                           <button
                             type="button"
                             onClick={() => setProvenanceMsgId(provenanceMsgId === msg.id ? null : msg.id)}
-                            className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                              provenanceMsgId === msg.id
+                                ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                                : 'bg-[var(--fill-1)] text-[var(--text-2)] hover:bg-[var(--fill-2)]'
+                            }`}
                           >
-                            <Info size={12} />
-                            <span>
-                              由 @{msg.meta.triggered_by_name || '主人'} 触发 · {msg.meta.model_label || msg.meta.engine} ·{' '}
-                              {msg.meta.token_cost || 0} tokens
-                              {msg.meta.token_estimated ? '（估算）' : ''} · 这条怎么来的
-                            </span>
+                            <Info size={11} /> 这条怎么来的
                           </button>
                         </div>
                       )}
 
                       {provenanceMsgId === msg.id && msg.meta && (
-                        <div className="mt-2 p-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[11.5px] text-[var(--text-2)] space-y-1 max-w-[360px]">
-                          <div className="font-semibold text-[var(--text)] mb-1">{t.messages.provenanceTitle}</div>
-                          <div>所属主人：{msg.meta.owner_name || ag?.owner_display_name}</div>
-                          <div>
-                            引擎与模型：{msg.meta.engine} / {msg.meta.model_label || '默认'}
+                        <div className="mt-2 p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--line)] text-[12px] text-[var(--text-2)] space-y-1.5 max-w-[360px] shadow-lg">
+                          <div className="font-bold text-[var(--text)] pb-1 border-b border-[var(--line)]">
+                            {t.messages.provenanceTitle}
                           </div>
-                          <div>
-                            Token 花费：{msg.meta.token_cost} {msg.meta.token_estimated ? '（估算）' : '（引擎实报）'}
+                          <div className="flex justify-between gap-4">
+                            <span className="text-[var(--muted)]">所属主人</span>
+                            <span className="font-medium text-[var(--text)]">{msg.meta.owner_name || ag?.owner_display_name}</span>
                           </div>
-                          <div>审批状态：{msg.meta.approval_state || 'important'}</div>
-                          <div>触发来源：{msg.meta.triggered_by_name || '系统 / 成员 @'}</div>
-                          {msg.meta.trigger_reason && <div>触发判断：{msg.meta.trigger_reason}</div>}
+                          <div className="flex justify-between gap-4">
+                            <span className="text-[var(--muted)]">引擎 / 模型</span>
+                            <span className="font-medium text-[var(--text)]">{msg.meta.engine} / {msg.meta.model_label || '默认'}</span>
+                          </div>
+                          <div className="flex justify-between gap-4">
+                            <span className="text-[var(--muted)]">Token 消耗</span>
+                            <span className="font-medium text-[var(--text)] tabular-nums">
+                              {msg.meta.token_cost} {msg.meta.token_estimated ? '（估算）' : '（引擎实报）'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-4">
+                            <span className="text-[var(--muted)]">审批状态</span>
+                            <span className="font-medium text-[var(--text)]">{msg.meta.approval_state || 'important'}</span>
+                          </div>
+                          <div className="flex justify-between gap-4">
+                            <span className="text-[var(--muted)]">触发来源</span>
+                            <span className="font-medium text-[var(--text)]">{msg.meta.triggered_by_name || '系统 / 成员 @'}</span>
+                          </div>
+                          {msg.meta.trigger_reason && (
+                            <div className="flex justify-between gap-4 pt-1 border-t border-[var(--line)]">
+                              <span className="text-[var(--muted)]">触发判断</span>
+                              <span className="font-semibold text-[var(--green)]">{msg.meta.trigger_reason}</span>
+                            </div>
+                          )}
                           {msg.meta.blocked_tools && msg.meta.blocked_tools.length > 0 && (
-                            <div className="text-[var(--amber)]">
+                            <div className="text-[var(--amber)] pt-1">
                               已拦截工具：{msg.meta.blocked_tools.join(', ')}（跨人或 talk_only 保护）
                             </div>
                           )}
@@ -623,7 +670,10 @@ export const MessagesView: React.FC<Props> = ({
                   </div>
                 )}
 
-                <form onSubmit={handleSend} className="rounded-[20px] bg-[var(--fill-1)] px-4 py-2.5 space-y-2">
+                <form
+                  onSubmit={handleSend}
+                  className="rounded-[20px] bg-[var(--surface-2)] border border-[var(--line)] focus-within:border-[var(--text)] transition-colors px-3.5 py-2 space-y-2"
+                >
                   {replyTo && (
                     <div className="flex items-center justify-between text-[11.5px] text-[var(--text-2)] bg-[var(--surface)] px-2.5 py-1 rounded-lg">
                       <span className="truncate">回复 {replyTo.sender_label}：{replyTo.body}</span>
@@ -647,7 +697,7 @@ export const MessagesView: React.FC<Props> = ({
                     <input
                       value={draft}
                       onChange={(e) => handleInputChange(e.target.value)}
-                      placeholder="像普通聊天一样发消息：不 @ 时匹配的 AI 会按能力主动接话，闲聊保持沉默…"
+                      placeholder="发消息，不 @ 时匹配专长的 AI 会主动接话…"
                       className="flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--muted)]"
                     />
                     <button
