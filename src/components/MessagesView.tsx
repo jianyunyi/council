@@ -12,11 +12,14 @@ import {
   VolumeX,
   UserPlus,
   Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { api, getLocalKey } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { Agent, Conversation, Human, Message, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { DecompileAgentText } from './DecompileAgentText';
+import { ScrambleText } from './ScrambleText';
 
 interface Props {
   state: SocialState;
@@ -68,6 +71,7 @@ export const MessagesView: React.FC<Props> = ({
   const [newGroupAgentIds, setNewGroupAgentIds] = useState<string[]>([]);
   const [newGroupFriendIds, setNewGroupFriendIds] = useState<string[]>([]);
   const [interjectText, setInterjectText] = useState('');
+  const [replayMap, setReplayMap] = useState<Record<string, number>>({});
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -93,6 +97,13 @@ export const MessagesView: React.FC<Props> = ({
     () => (activeConv ? (state.messages || []).filter((m) => m.conversation_id === activeConv.id) : []),
     [state.messages, activeConv]
   );
+
+  const lastAgentMsgId = useMemo(() => {
+    for (let i = convMessages.length - 1; i >= 0; i--) {
+      if (convMessages[i].sender_type === 'agent') return convMessages[i].id;
+    }
+    return '';
+  }, [convMessages]);
 
   const memberMentionChoices = useMemo(() => {
     if (!activeConv || !curHuman) return { humans: [] as Human[], myAgents: [] as Agent[], friendAgents: [] as Agent[] };
@@ -462,13 +473,23 @@ export const MessagesView: React.FC<Props> = ({
                           {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </span>
                         {msg.sender_type === 'agent' && (
-                          <button
-                            type="button"
-                            onClick={() => setReplyTo(msg)}
-                            className="text-[11px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
-                          >
-                            回复
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setReplyTo(msg)}
+                              className="text-[11px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              回复
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReplayMap((p) => ({ ...p, [msg.id]: (p[msg.id] || 0) + 1 }))}
+                              title="重播反编码动效"
+                              className="inline-flex items-center gap-0.5 text-[11px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              <RotateCcw size={10} /> 重播
+                            </button>
+                          </>
                         )}
                       </div>
 
@@ -479,7 +500,16 @@ export const MessagesView: React.FC<Props> = ({
                             : 'bg-[var(--surface-2)] border border-[var(--line)]'
                         }`}
                       >
-                        {renderMessageBody(msg.body, false)}
+                        {msg.sender_type === 'agent' ? (
+                          <DecompileAgentText
+                            messageId={msg.id}
+                            body={msg.body}
+                            animate={msg.id === lastAgentMsgId || (msg.meta?.triggered_by === curHuman?.id)}
+                            replayNonce={replayMap[msg.id] || 0}
+                          />
+                        ) : (
+                          renderMessageBody(msg.body, false)
+                        )}
                       </div>
 
                       {/* §3 Hard Constraint: Every agent message bubble can open "这条怎么来的" */}
@@ -548,6 +578,19 @@ export const MessagesView: React.FC<Props> = ({
                   </div>
                 );
               })}
+
+              {sending && (
+                <div className="flex items-center gap-2.5 text-[12px] text-[var(--muted)] pl-1">
+                  <span className="w-2 h-2 rounded-full bg-[var(--green)] animate-pulse" />
+                  <ScrambleText
+                    phrases={['解析成员职能与会话上下文…', '校验主人权限与预算边界…', '正在生成协同回复…']}
+                    holdMs={1200}
+                    charStepMs={18}
+                    jitterMs={100}
+                    className="text-[12px]"
+                  />
+                </div>
+              )}
             </div>
 
             {error && (
