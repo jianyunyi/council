@@ -3,6 +3,7 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { SpringyInput } from './SpringyInput';
 
 interface Props {
   onComplete: (state: SocialState, openAgentWizard: boolean) => void;
@@ -93,24 +94,18 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[12px] text-[var(--text-2)] mb-1">{t.coldStart.nameLabel}</label>
-              <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                required
-                className="w-full h-10 px-3 rounded-xl bg-[var(--fill-1)] text-[13.5px] outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[12px] text-[var(--text-2)] mb-1">{t.coldStart.handleLabel}</label>
-              <input
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-                required
-                className="w-full h-10 px-3 rounded-xl bg-[var(--fill-1)] text-[13.5px] outline-none"
-              />
-            </div>
+            <SpringyInput
+              id="coldstart-display-name"
+              label={t.coldStart.nameLabel}
+              value={displayName}
+              onChange={setDisplayName}
+            />
+            <SpringyInput
+              id="coldstart-handle"
+              label={t.coldStart.handleLabel}
+              value={handle}
+              onChange={setHandle}
+            />
           </div>
 
           <div>
@@ -125,7 +120,7 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
           <button
             type="submit"
             disabled={loading}
-            className="w-full h-11 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[14px] font-semibold cursor-pointer disabled:opacity-50"
+            className="press-scale w-full h-11 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[14px] font-semibold cursor-pointer disabled:opacity-50"
           >
             {loading ? '创建中…' : t.coldStart.createBtn}
           </button>

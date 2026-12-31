@@ -4,6 +4,8 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { Agent, Human, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { MorphSelect } from './MorphSelect';
+import { SpringyInput } from './SpringyInput';
 
 interface Props {
   state: SocialState;
@@ -218,12 +220,11 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <form onSubmit={handleRequestFriend} className="p-5 rounded-2xl bg-[var(--fill-1)] space-y-3">
                   <div className="text-[14px] font-semibold">通过 Handle 申请添加</div>
-                  <input
+                  <SpringyInput
+                    id="add-friend-handle"
+                    label="好友 Handle（例如 @chenlin）"
                     value={friendHandle}
-                    onChange={(e) => setFriendHandle(e.target.value)}
-                    placeholder="例如 @chenlin"
-                    required
-                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
+                    onChange={setFriendHandle}
                   />
                   <input
                     value={friendNote}
@@ -234,7 +235,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                   />
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
+                    className="press-scale h-9 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
                   >
                     发送好友申请
                   </button>
@@ -368,17 +369,13 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                     <div className="text-[12px] text-[var(--muted)]">暂无群聊，可在消息页右上角新建群聊</div>
                   ) : (
                     <>
-                      <select
+                      <MorphSelect
                         value={targetGroupId || myGroups[0].id}
-                        onChange={(e) => setTargetGroupId(e.target.value)}
-                        className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-                      >
-                        {myGroups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.title}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setTargetGroupId}
+                        size="md"
+                        className="w-full"
+                        options={myGroups.map((g) => ({ value: g.id, label: g.title }))}
+                      />
                       <button
                         type="button"
                         onClick={async () => {
@@ -396,7 +393,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                             setError(err instanceof Error ? err.message : '邀请失败');
                           }
                         }}
-                        className="h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer"
+                        className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer"
                       >
                         {selectedAgent.owner_human_id === curHuman?.id ? '直接拉入' : '发送入群确认卡'}
                       </button>
@@ -410,17 +407,17 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                     <p className="text-[12px] text-[var(--muted)]">
                       需对方主人确认后开启，双方主人实时旁观且随时可叫停。
                     </p>
-                    <select
+                    <MorphSelect
                       value={peerMyAgentId || state.my_agents[0].id}
-                      onChange={(e) => setPeerMyAgentId(e.target.value)}
-                      className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-                    >
-                      {state.my_agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          我的：{a.display_name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setPeerMyAgentId}
+                      size="md"
+                      className="w-full"
+                      options={state.my_agents.map((a) => ({
+                        value: a.id,
+                        label: `我的：${a.display_name}`,
+                        badge: a.engine,
+                      }))}
+                    />
                     <button
                       type="button"
                       onClick={async () => {
@@ -435,7 +432,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                           setError(err instanceof Error ? err.message : '发起失败');
                         }
                       }}
-                      className="h-8 px-4 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[12px] font-semibold cursor-pointer"
+                      className="press-scale h-8 px-4 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[12px] font-semibold cursor-pointer"
                     >
                       申请双 AI 对话（须对方确认）
                     </button>

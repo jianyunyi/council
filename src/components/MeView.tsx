@@ -4,6 +4,7 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { AgentVisibility, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { MorphSelect } from './MorphSelect';
 
 interface Props {
   state: SocialState;
@@ -40,20 +41,20 @@ export const MeView: React.FC<Props> = ({ state, onStateChange }) => {
           <h1 className="text-[24px] font-bold tracking-tight">{t.me.title}</h1>
           {state.humans.length > 1 && (
             <div className="flex items-center gap-2 text-[12px]">
-              <Users size={14} className="text-[var(--muted)]" />
-              <select
+              <MorphSelect
                 value={cur.id}
-                onChange={async (e) => onStateChange(await api.switchHuman(e.target.value))}
-                className="h-8 px-3 rounded-full bg-[var(--fill-1)] text-[12px] font-semibold"
-              >
-                {state.humans
+                onChange={async (v) => onStateChange(await api.switchHuman(v))}
+                icon={<Users size={14} className="text-[var(--muted)]" />}
+                variant="pill"
+                align="right"
+                options={state.humans
                   .filter((h) => h.status === 'active')
-                  .map((h) => (
-                    <option key={h.id} value={h.id}>
-                      切换视角：{h.display_name} ({h.handle})
-                    </option>
-                  ))}
-              </select>
+                  .map((h) => ({
+                    value: h.id,
+                    label: `切换视角：${h.display_name}`,
+                    badge: h.handle,
+                  }))}
+              />
             </div>
           )}
         </div>
@@ -117,21 +118,24 @@ export const MeView: React.FC<Props> = ({ state, onStateChange }) => {
           ) : (
             state.my_agents.map((ag) => (
               <div key={ag.id} className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--line)] space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <strong>{ag.display_name} · {cur.display_name} 的 agent</strong>
-                  <select
+                  <MorphSelect
                     value={ag.visibility}
-                    onChange={async (e) =>
+                    onChange={async (v) =>
                       onStateChange(
-                        await api.updateAgent({ agent_id: ag.id, visibility: e.target.value as AgentVisibility })
+                        await api.updateAgent({ agent_id: ag.id, visibility: v as AgentVisibility })
                       )
                     }
-                    className="h-7 px-2.5 rounded-full bg-[var(--fill-1)] text-[12px]"
-                  >
-                    <option value="self">仅自己可见</option>
-                    <option value="friends">好友可见（默认）</option>
-                    <option value="public">公开名片</option>
-                  </select>
+                    size="xs"
+                    variant="pill"
+                    align="right"
+                    options={[
+                      { value: 'self', label: '仅自己可见' },
+                      { value: 'friends', label: '好友可见', badge: '默认' },
+                      { value: 'public', label: '公开名片' },
+                    ]}
+                  />
                 </div>
                 <div className="flex flex-wrap gap-4 text-[12.5px]">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">

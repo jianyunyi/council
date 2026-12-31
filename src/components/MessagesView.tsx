@@ -3,8 +3,6 @@ import {
   Search,
   Plus,
   MoreHorizontal,
-  AtSign,
-  Send,
   Info,
   ShieldAlert,
   PauseCircle,
@@ -20,6 +18,7 @@ import type { Agent, Conversation, Human, Message, SocialState } from '../types'
 import { AvatarOrb } from './AvatarOrb';
 import { DecompileAgentText } from './DecompileAgentText';
 import { ScrambleText } from './ScrambleText';
+import { SocialMentionComposer } from './SocialMentionComposer';
 
 interface Props {
   state: SocialState;
@@ -61,8 +60,6 @@ export const MessagesView: React.FC<Props> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState('');
-  const [mentionOpen, setMentionOpen] = useState(false);
-  const [selectedMentions, setSelectedMentions] = useState<string[]>([]);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [provenanceMsgId, setProvenanceMsgId] = useState<string | null>(null);
   const [showGroupDrawer, setShowGroupDrawer] = useState(false);
@@ -125,34 +122,13 @@ export const MessagesView: React.FC<Props> = ({
     return { humans, myAgents, friendAgents };
   }, [activeConv, curHuman, humanById, agentById]);
 
-  const friendMentionWarning = useMemo(() => {
-    const names = selectedMentions
-      .map((id) => agentById.get(id))
-      .filter((ag): ag is Agent => Boolean(ag && curHuman && ag.owner_human_id !== curHuman.id));
-    if (names.length === 0) return '';
-    return names.map((a) => `@${a.display_name}（${a.owner_display_name} 的 agent）${t.messages.mentionCostHint}`).join('；');
-  }, [selectedMentions, agentById, curHuman]);
-
-  const handleInputChange = (val: string) => {
-    setDraft(val);
-    if (val.endsWith('@')) setMentionOpen(true);
-  };
-
-  const toggleMentionTarget = (id: string, label: string, blockedByOwner?: boolean) => {
-    if (blockedByOwner) return;
-    setSelectedMentions((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setDraft((prev) => (prev.endsWith('@') ? `${prev}${label} ` : `${prev} @${label} `));
-    setMentionOpen(false);
-  };
-
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!activeConv || !draft.trim() || sending) return;
+  const handleSubmitMessage = async ({ body, mentionIds }: { body: string; mentionIds: string[] }) => {
+    if (!activeConv || !body.trim() || sending) return;
     setError('');
     setSending(true);
     try {
       let localKey = '';
-      for (const mId of selectedMentions) {
+      for (const mId of mentionIds) {
         if (getLocalKey(mId)) {
           localKey = getLocalKey(mId);
           break;
@@ -161,16 +137,14 @@ export const MessagesView: React.FC<Props> = ({
       const next = await api.sendMessage(
         {
           conversation_id: activeConv.id,
-          body: draft.trim(),
+          body: body.trim(),
           reply_to_id: replyTo?.id,
-          mentions: selectedMentions,
+          mentions: mentionIds,
         },
         localKey
       );
       setDraft('');
-      setSelectedMentions([]);
       setReplyTo(null);
-      setMentionOpen(false);
       onStateChange(next);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '发送失败');
@@ -625,133 +599,25 @@ export const MessagesView: React.FC<Props> = ({
               </div>
             ) : (
               <div className="px-6 pb-4 relative shrink-0">
-                {/* Floating @ Mention Picker */}
-                {mentionOpen && (
-                  <div className="absolute left-6 bottom-[calc(100%+6px)] w-[300px] rounded-[18px] bg-[var(--surface)] border border-[var(--line)] p-2 shadow-xl z-20 max-h-[280px] overflow-y-auto">
-                    {memberMentionChoices.humans.length > 0 && (
-                      <>
-                        <div className="text-[10.5px] font-semibold text-[var(--muted)] px-2.5 py-1">真人好友</div>
-                        {memberMentionChoices.humans.map((h) => (
-                          <button
-                            key={h.id}
-                            type="button"
-                            onClick={() => toggleMentionTarget(h.id, h.display_name)}
-                            className="w-full text-left px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--fill-1)] flex items-center justify-between text-[12.5px] cursor-pointer"
-                          >
-                            <span>
-                              <strong>{h.display_name}</strong> <span className="text-[var(--muted)]">{h.handle}</span>
-                            </span>
-                            <span className="text-[11px] text-[var(--muted)]">真人</span>
-                          </button>
-                        ))}
-                      </>
-                    )}
-                    {memberMentionChoices.myAgents.length > 0 && (
-                      <>
-                        <div className="text-[10.5px] font-semibold text-[var(--muted)] px-2.5 py-1 mt-1">我的 Agent</div>
-                        {memberMentionChoices.myAgents.map((ag) => {
-                          const remPct =
-                            ag.budget.daily_limit_tokens > 0
-                              ? Math.max(0, Math.round((1 - ag.budget.daily_used_tokens / ag.budget.daily_limit_tokens) * 100))
-                              : 100;
-                          return (
-                            <button
-                              key={ag.id}
-                              type="button"
-                              onClick={() => toggleMentionTarget(ag.id, ag.display_name)}
-                              className="w-full text-left px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--fill-1)] flex items-center justify-between gap-2 text-[12.5px] cursor-pointer"
-                            >
-                              <div className="min-w-0">
-                                <strong>{ag.display_name}</strong>
-                                {ag.capability_tags && ag.capability_tags.length > 0 && (
-                                  <span className="ml-1.5 text-[11px] text-[var(--muted)]">
-                                    {ag.capability_tags.slice(0, 2).join(' · ')}
-                                  </span>
-                                )}
-                              </div>
-                              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--green-soft)] text-[var(--green)] shrink-0">
-                                余 {remPct}%
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </>
-                    )}
-                    {memberMentionChoices.friendAgents.length > 0 && (
-                      <>
-                        <div className="text-[10.5px] font-semibold text-[var(--muted)] px-2.5 py-1 mt-1">好友的 Agent</div>
-                        {memberMentionChoices.friendAgents.map((ag) => (
-                          <button
-                            key={ag.id}
-                            type="button"
-                            disabled={!ag.allow_friend_mention}
-                            onClick={() => toggleMentionTarget(ag.id, ag.display_name, !ag.allow_friend_mention)}
-                            className={`w-full text-left px-2.5 py-1.5 rounded-[10px] flex items-center justify-between gap-2 text-[12.5px] ${
-                              ag.allow_friend_mention ? 'hover:bg-[var(--fill-1)] cursor-pointer' : 'opacity-45 cursor-not-allowed'
-                            }`}
-                          >
-                            <div className="min-w-0 truncate">
-                              <strong>{ag.display_name}</strong>
-                              <span className="text-[var(--muted)]">
-                                {' '}· {ag.owner_display_name}
-                                {ag.capability_tags && ag.capability_tags.length > 0 ? ` (${ag.capability_tags[0]})` : ''}
-                              </span>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0 ${
-                                ag.allow_friend_mention
-                                  ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
-                                  : 'bg-[var(--fill-1)] text-[var(--muted)]'
-                              }`}
-                            >
-                              {ag.allow_friend_mention ? '花对方额度' : '已关闭@'}
-                            </span>
-                          </button>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                )}
-
-                <form
-                  onSubmit={handleSend}
-                  className="rounded-[20px] bg-[var(--surface-2)] border border-[var(--line)] focus-within:border-[var(--text)] transition-colors px-3.5 py-2 space-y-2"
-                >
-                  {replyTo && (
-                    <div className="flex items-center justify-between text-[11.5px] text-[var(--text-2)] bg-[var(--surface)] px-2.5 py-1 rounded-lg">
-                      <span className="truncate">回复 {replyTo.sender_label}：{replyTo.body}</span>
-                      <button type="button" onClick={() => setReplyTo(null)} className="ml-2 text-[var(--muted)] cursor-pointer">
-                        取消
-                      </button>
-                    </div>
-                  )}
-                  {friendMentionWarning && (
-                    <div className="text-[11.5px] text-[var(--amber)] font-medium">{friendMentionWarning}</div>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMentionOpen(!mentionOpen)}
-                      title="@ 群成员或 Agent"
-                      className="w-8 h-8 rounded-full hover:bg-[var(--fill-2)] grid place-items-center text-[var(--text-2)] cursor-pointer shrink-0"
-                    >
-                      <AtSign size={15} />
-                    </button>
-                    <input
-                      value={draft}
-                      onChange={(e) => handleInputChange(e.target.value)}
-                      placeholder="发消息，不 @ 时匹配专长的 AI 会主动接话…"
-                      className="flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--muted)]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sending || !draft.trim()}
-                      className="w-8 h-8 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center cursor-pointer disabled:opacity-40 shrink-0"
-                    >
-                      <Send size={14} />
-                    </button>
-                  </div>
-                </form>
+                <SocialMentionComposer
+                  value={draft}
+                  onChange={setDraft}
+                  onSubmit={handleSubmitMessage}
+                  humans={memberMentionChoices.humans}
+                  myAgents={memberMentionChoices.myAgents}
+                  friendAgents={memberMentionChoices.friendAgents}
+                  sending={sending}
+                  replyBanner={
+                    replyTo && (
+                      <div className="flex items-center justify-between text-[11.5px] text-[var(--text-2)] bg-[var(--surface)] px-2.5 py-1 rounded-lg mb-1.5">
+                        <span className="truncate">回复 {replyTo.sender_label}：{replyTo.body}</span>
+                        <button type="button" onClick={() => setReplyTo(null)} className="ml-2 text-[var(--muted)] cursor-pointer">
+                          取消
+                        </button>
+                      </div>
+                    )
+                  }
+                />
               </div>
             )}
 

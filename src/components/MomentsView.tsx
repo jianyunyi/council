@@ -4,6 +4,7 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { Agent, Human, Moment, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { MorphSelect } from './MorphSelect';
 
 interface Props {
   state: SocialState;
@@ -348,17 +349,17 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
                       </button>
                     </div>
                     {authorMode === 'agent' && state.my_agents.length > 0 && (
-                      <select
+                      <MorphSelect
                         value={selectedAgentId || state.my_agents[0].id}
-                        onChange={(e) => setSelectedAgentId(e.target.value)}
-                        className="h-8 px-2.5 rounded-full bg-[var(--surface)] border border-[var(--line)] text-[12px]"
-                      >
-                        {state.my_agents.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.display_name}（{a.approval_mode}）
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setSelectedAgentId}
+                        variant="pill"
+                        align="right"
+                        options={state.my_agents.map((a) => ({
+                          value: a.id,
+                          label: a.display_name,
+                          badge: a.approval_mode,
+                        }))}
+                      />
                     )}
                   </div>
 

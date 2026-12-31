@@ -3,6 +3,8 @@ import { X, ShieldAlert, CheckCircle2, Lock } from 'lucide-react';
 import { api, rememberLocalKey } from '../api';
 import type { ApprovalMode, EngineCapabilitySpec, PermissionLevel, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { MorphSelect } from './MorphSelect';
+import { SpringyInput } from './SpringyInput';
 
 interface Props {
   open: boolean;
@@ -242,24 +244,18 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[12px] text-[var(--text-2)] mb-1">Agent 昵称</label>
-                <input
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
-                  placeholder="例如：规划小助"
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] text-[var(--text-2)] mb-1">唯一 Handle</label>
-                <input
-                  value={handle}
-                  onChange={(e) => setHandle(e.target.value)}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
-                  placeholder="@bot_plan"
-                />
-              </div>
+              <SpringyInput
+                id="agent-onboard-name"
+                label="Agent 昵称"
+                value={displayName}
+                onChange={setDisplayName}
+              />
+              <SpringyInput
+                id="agent-onboard-handle"
+                label="唯一 Handle"
+                value={handle}
+                onChange={setHandle}
+              />
               <div>
                 <label className="block text-[12px] text-[var(--text-2)] mb-1">展示模型名（主人自填）</label>
                 <input
@@ -344,15 +340,17 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[12px] text-[var(--text-2)] mb-1">审批模式</label>
-                <select
+                <MorphSelect
                   value={approvalMode}
-                  onChange={(e) => setApprovalMode(e.target.value as ApprovalMode)}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
-                >
-                  <option value="important">important · 重要动作须审批（默认）</option>
-                  <option value="every">every · 每条发言都须我审批</option>
-                  <option value="auto">auto · 已授权范围自动放行</option>
-                </select>
+                  onChange={(v) => setApprovalMode(v as ApprovalMode)}
+                  size="md"
+                  className="w-full"
+                  options={[
+                    { value: 'important', label: 'important · 重要动作须审批', badge: '默认' },
+                    { value: 'every', label: 'every · 每条发言都须我审批' },
+                    { value: 'auto', label: 'auto · 已授权范围自动放行' },
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-[12px] text-[var(--text-2)] mb-1">每日 Token 预算上限（80% 预警 · 100% 自动暂停）</label>
@@ -371,7 +369,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="h-9 px-4 rounded-full bg-[var(--fill-1)] text-[12.5px] font-medium cursor-pointer"
+                className="press-scale h-9 px-4 rounded-full bg-[var(--fill-1)] text-[12.5px] font-medium cursor-pointer"
               >
                 上一步
               </button>
@@ -379,7 +377,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({ open, onClose, onConnect
                 type="button"
                 disabled={submitting}
                 onClick={handleFinish}
-                className="h-9 px-5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+                className="press-scale h-9 px-5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[13px] font-semibold cursor-pointer disabled:opacity-50"
               >
                 {submitting ? '接入中…' : '完成接入并开启单聊'}
               </button>

@@ -73,6 +73,186 @@ html, body {
 .photo-art-4 { background: linear-gradient(145deg, #2D3648 0%, #4C5D7A 55%, #9DB0CE 100%); }
 .photo-art-5 { background: linear-gradient(145deg, #4E3B59 0%, #7C608C 55%, #C9B6D4 100%); }
 
+/* Developer-edition motion tokens & keyframes */
+:root {
+  --surface-canvas: var(--stage);
+  --surface-panel: var(--surface-2);
+  --surface-card: var(--surface);
+  --surface-hover: var(--fill-2);
+  --border-hairline: var(--line);
+  --text-primary: var(--text);
+  --text-secondary: var(--text-2);
+  --text-muted: var(--muted);
+}
+
+@keyframes councilFadeSlideUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes councilViewEnter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes councilPopoverIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes councilModalIn {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes councilChipPop {
+  from { opacity: 0.5; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes springyCharDrop {
+  0% { transform: translateY(14px) rotate(-16deg) scale(0.5); opacity: 0; filter: blur(3px); }
+  55% { transform: translateY(-3px) rotate(4deg) scale(1.1); opacity: 1; filter: none; }
+  80% { transform: translateY(1px) rotate(-1deg) scale(0.98); }
+  100% { transform: none; }
+}
+
+@keyframes springyCharOut {
+  to { transform: translateY(-18px) rotate(20deg) scale(0.5); opacity: 0; filter: blur(3px); }
+}
+
+@keyframes springyCharNope {
+  0%, 100% { transform: none; }
+  20% { transform: translateX(-4px) rotate(-8deg); }
+  40% { transform: translateX(4px) rotate(6deg); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(1px); }
+}
+
+@keyframes springyCharFly {
+  to { transform: translateY(-28px) scale(0.6); opacity: 0; filter: blur(4px); }
+}
+
+@keyframes springyCaretBlink {
+  50% { opacity: 0; }
+}
+
+.animate-message-in { animation: councilFadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.animate-view-in { animation: councilViewEnter 160ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.animate-popover-in { animation: councilPopoverIn 150ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.animate-modal-in { animation: councilModalIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+.press-scale {
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.press-scale:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Inline Mention Picker Composer chips & placeholder */
+.mention-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  margin: 0 2px;
+  border-radius: 8px;
+  font-weight: 550;
+  line-height: 1.45;
+  vertical-align: baseline;
+  background-color: var(--fill-2);
+  color: var(--text);
+  user-select: all;
+  white-space: nowrap;
+  animation: councilChipPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Springy Input motion tokens & character animations */
+.springy-field {
+  background: var(--fill-1);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  transition: box-shadow 0.25s ease, background-color 0.3s ease;
+}
+.springy-field.is-focus {
+  box-shadow: 0 0 0 1.5px rgba(17, 17, 19, 0.35) inset;
+}
+.dark .springy-field.is-focus {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.26) inset;
+}
+.springy-field.is-err {
+  box-shadow: 0 0 0 1.5px #ff9f0a inset;
+}
+.springy-field.is-ok {
+  background: #00C29F;
+  box-shadow: 0 0 0 1px rgba(0, 194, 159, 0.45) inset;
+}
+
+.springy-ch {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 22px;
+  font-kerning: none;
+  color: var(--text);
+  transform-origin: 50% 80%;
+  transition: color 0.12s ease;
+}
+.springy-ch.is-scrambling { color: var(--muted); }
+.springy-ch.is-in {
+  animation: springyCharDrop 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: var(--d, 0ms);
+}
+.springy-ch.is-out {
+  position: absolute;
+  top: 0;
+  animation: springyCharOut 0.34s cubic-bezier(0.5, 0, 0.75, 0) forwards;
+}
+.springy-ch.is-nope {
+  animation: springyCharNope 0.46s ease both;
+  animation-delay: var(--d, 0ms);
+}
+.springy-ch.is-fly {
+  animation: springyCharFly 0.42s cubic-bezier(0.5, 0, 0.75, 0) forwards;
+  animation-delay: var(--d, 0ms);
+}
+.springy-caret.is-blink {
+  animation: springyCaretBlink 1s steps(1) infinite;
+}
+.springy-done-path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+}
+.springy-field.is-ok .springy-done-path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.45s cubic-bezier(0.65, 0, 0.35, 1) 0.28s;
+}
+.springy-go {
+  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.25s ease;
+}
+.springy-go.is-idle {
+  transform: scale(0.84);
+  opacity: 0.4;
+}
+.springy-go:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mention-chip, .springy-ch, .animate-message-in, .animate-view-in, .animate-popover-in, .animate-modal-in {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* DesignBookmark Grainy Mesh Avatar Orbs (color strictly restrained to avatars & key status) */
 [data-av] {
   background:

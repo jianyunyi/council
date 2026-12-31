@@ -3,6 +3,7 @@ import { Plus, Send, CheckCircle2, XCircle, AlertTriangle, ArrowRight } from 'lu
 import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { CouncilPhase, CouncilSession, SocialState } from '../types';
+import { MorphSelect } from './MorphSelect';
 
 interface Props {
   state: SocialState;
@@ -424,37 +425,37 @@ export const CouncilView: React.FC<Props> = ({
 
                 {activeCouncil.phase === 'questioning' && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-2">
-                    <select
+                    <MorphSelect
                       value={qFrom || activeCouncil.participants[0]?.id || ''}
-                      onChange={(e) => setQFrom(e.target.value)}
-                      className="h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-                    >
-                      {activeCouncil.participants.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          提问方：{p.display_name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
+                      onChange={setQFrom}
+                      size="md"
+                      className="w-full"
+                      options={activeCouncil.participants.map((p) => ({
+                        value: p.id,
+                        label: `提问方：${p.display_name}`,
+                      }))}
+                    />
+                    <MorphSelect
                       value={qTarget || activeCouncil.participants[1]?.id || activeCouncil.participants[0]?.id || ''}
-                      onChange={(e) => setQTarget(e.target.value)}
-                      className="h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-                    >
-                      {activeCouncil.participants.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          被质询方：{p.display_name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
+                      onChange={setQTarget}
+                      size="md"
+                      className="w-full"
+                      options={activeCouncil.participants.map((p) => ({
+                        value: p.id,
+                        label: `被质询方：${p.display_name}`,
+                      }))}
+                    />
+                    <MorphSelect
                       value={qKind}
-                      onChange={(e) => setQKind(e.target.value as 'challenge' | 'supplement' | 'agree')}
-                      className="h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-                    >
-                      <option value="challenge">质疑 (challenge)</option>
-                      <option value="supplement">补充 (supplement)</option>
-                      <option value="agree">附和 (agree · 必须填新证据)</option>
-                    </select>
+                      onChange={(v) => setQKind(v as 'challenge' | 'supplement' | 'agree')}
+                      size="md"
+                      className="w-full"
+                      options={[
+                        { value: 'challenge', label: '质疑', badge: 'challenge' },
+                        { value: 'supplement', label: '补充', badge: 'supplement' },
+                        { value: 'agree', label: '附和 · 必须填新证据', badge: 'agree' },
+                      ]}
+                    />
                     <input
                       value={qEvidence}
                       onChange={(e) => setQEvidence(e.target.value)}
@@ -651,15 +652,17 @@ export const CouncilView: React.FC<Props> = ({
                     {activeCouncil.action_items.map((item) => (
                       <div key={item.id} className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-between text-[12.5px]">
                         <span>{item.title}</span>
-                        <select
+                        <MorphSelect
                           value={item.status}
-                          onChange={(e) => runAction(() => api.updateActionItem(activeCouncil.id, item.id, e.target.value))}
-                          className="h-7 px-2 rounded-lg bg-[var(--fill-1)] text-[11.5px]"
-                        >
-                          <option value="pending">待办</option>
-                          <option value="in_progress">进行中</option>
-                          <option value="done">已完成</option>
-                        </select>
+                          onChange={(v) => runAction(() => api.updateActionItem(activeCouncil.id, item.id, v))}
+                          size="xs"
+                          align="right"
+                          options={[
+                            { value: 'pending', label: '待办' },
+                            { value: 'in_progress', label: '进行中' },
+                            { value: 'done', label: '已完成' },
+                          ]}
+                        />
                       </div>
                     ))}
                   </div>
@@ -667,23 +670,21 @@ export const CouncilView: React.FC<Props> = ({
 
                 {state.conversations.length > 0 && (
                   <div className="flex items-center gap-2 pt-2">
-                    <select
+                    <MorphSelect
                       value={forwardConvId || state.conversations[0].id}
-                      onChange={(e) => setForwardConvId(e.target.value)}
-                      className="h-8 px-3 rounded-full bg-[var(--surface)] border border-[var(--line)] text-[12px]"
-                    >
-                      {state.conversations.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          转发到：{c.title}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setForwardConvId}
+                      variant="pill"
+                      options={state.conversations.map((c) => ({
+                        value: c.id,
+                        label: `转发到：${c.title}`,
+                      }))}
+                    />
                     <button
                       type="button"
                       onClick={() =>
                         runAction(() => api.forwardCouncilCard(activeCouncil.id, forwardConvId || state.conversations[0].id))
                       }
-                      className="h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Send size={12} /> 转发结论卡
                     </button>
@@ -713,15 +714,17 @@ export const CouncilView: React.FC<Props> = ({
               className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
             />
             <div className="grid grid-cols-3 gap-2">
-              <select
+              <MorphSelect
                 value={goalType}
-                onChange={(e) => setGoalType(e.target.value as 'decision' | 'plan' | 'review')}
-                className="h-9 px-2 rounded-xl bg-[var(--fill-1)] text-[12.5px]"
-              >
-                <option value="decision">决策拍板</option>
-                <option value="plan">方案规划</option>
-                <option value="review">复盘评审</option>
-              </select>
+                onChange={(v) => setGoalType(v as 'decision' | 'plan' | 'review')}
+                size="md"
+                className="w-full"
+                options={[
+                  { value: 'decision', label: '决策拍板' },
+                  { value: 'plan', label: '方案规划' },
+                  { value: 'review', label: '复盘评审' },
+                ]}
+              />
               <input
                 type="number"
                 value={budgetTokens}
