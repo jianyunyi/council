@@ -392,10 +392,16 @@ func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptT
 	}
 
 	// 2. Local CLI connector execution (disabled automatically inside `go test` or when SOCIAL_DISABLE_LOCAL_CLI=1)
+	var cliErrNote string
 	if endpointURL == "" && !testing.Testing() && os.Getenv("SOCIAL_DISABLE_LOCAL_CLI") != "1" {
-		if body, ok := tryLocalCLIReply(ctx, engineName, modelLabel, perm, sysPrompt, strings.Join(recent, "\n"), promptText); ok {
-			t, est := adapters.EstimateTokensFromText(body)
-			return body, t, est
+		if body, cliErr, attempted := tryLocalCLIReply(ctx, engineName, modelLabel, perm, sysPrompt, strings.Join(recent, "\n"), promptText); attempted {
+			if cliErr == "" && body != "" {
+				t, est := adapters.EstimateTokensFromText(body)
+				return body, t, est
+			}
+			if cliErr != "" {
+				cliErrNote = fmt.Sprintf("[本机 %s CLI 调用失败：%s] ", engineName, cliErr)
+			}
 		}
 	}
 
@@ -424,6 +430,9 @@ func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptT
 		}
 	}
 
+	if cliErrNote != "" {
+		replyBody = cliErrNote + replyBody
+	}
 	tokens, estimated = adapters.EstimateTokensFromText(replyBody)
 	return replyBody, tokens, estimated
 }
@@ -439,9 +448,9 @@ func lookupBinary(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm adapters.PermissionLevel, sysPrompt, contextText, promptText string) (string, bool) {
+func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm adapters.PermissionLevel, sysPrompt, contextText, promptText string) (string, string, bool) {
 	fullPrompt := fmt.Sprintf("%s\n\n最近对话上下文：\n%s\n\n当前消息：\n%s", sysPrompt, contextText, promptText)
-	runCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
 	var cmdPath string
@@ -452,7 +461,7 @@ func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm a
 	case "codex":
 		p, err := lookupBinary("codex")
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		cmdPath = p
 		sandbox := "read-only"
@@ -468,7 +477,7 @@ func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm a
 	case "claude-code":
 		p, err := lookupBinary("claude")
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		cmdPath = p
 		permMode := "plan"
@@ -485,7 +494,7 @@ func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm a
 	case "gemini-cli":
 		p, err := lookupBinary("gemini")
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		cmdPath = p
 		mode := "plan"
@@ -499,12 +508,12 @@ func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm a
 	case "kimi":
 		p, err := lookupBinary("kimi")
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		cmdPath = p
 		args = []string{"-p", fullPrompt}
 	default:
-		return "", false
+		return "", "", false
 	}
 
 	cmd := exec.CommandContext(runCtx, cmdPath, args...)
@@ -516,13 +525,32 @@ func tryLocalCLIReply(ctx context.Context, engineName, modelLabel string, perm a
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return "", false
+		if runCtx.Err() == context.DeadlineExceeded {
+			return "", "执行超时（>25s）", true
+		}
+		diag := strings.TrimSpace(stderr.String())
+		if diag == "" {
+			diag = strings.TrimSpace(stdout.String())
+		}
+		if diag == "" {
+			diag = err.Error()
+		}
+		lines := strings.Split(strings.ReplaceAll(diag, "\r\n", "\n"), "\n")
+		lastLine := strings.TrimSpace(lines[len(lines)-1])
+		for i := len(lines) - 1; i >= 0; i-- {
+			l := strings.TrimSpace(lines[i])
+			if strings.Contains(l, "ERROR:") || strings.Contains(l, "critical error") || strings.Contains(l, "Status:") {
+				lastLine = l
+				break
+			}
+		}
+		return "", truncateText(lastLine, 120), true
 	}
 	out := strings.TrimSpace(stdout.String())
 	if out == "" {
-		return "", false
+		return "", "CLI 未输出内容", true
 	}
-	return out, true
+	return out, "", true
 }
 
 func pickSpecialtyPeer(prompt string, peers []peerSpecialty) *peerSpecialty {
