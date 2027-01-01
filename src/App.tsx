@@ -11,6 +11,7 @@ import {
   PhotoWipeIcon,
 } from './components/CodexAnimatedIcons';
 import { AvatarOrb } from './components/AvatarOrb';
+import { BrandMark, DesktopTitleBar } from './components/DesktopTitleBar';
 import { ColdStartGate } from './components/ColdStartGate';
 import { AgentOnboardingModal } from './components/AgentOnboardingModal';
 import { MessagesView } from './components/MessagesView';
@@ -57,25 +58,31 @@ export const App: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="h-screen grid place-items-center bg-[var(--stage)] text-[var(--muted)] text-[13px]">
-        正在启动 Council Social…
+      <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+        <DesktopTitleBar subtitle={t.appTagline} />
+        <div className="flex-1 min-h-0 grid place-items-center text-[var(--muted)] text-[13px]">
+          正在启动 Council Social…
+        </div>
       </div>
     );
   }
 
   if (loadErr || !state) {
     return (
-      <div className="h-screen grid place-items-center bg-[var(--stage)] p-6">
-        <div className="max-w-md p-6 rounded-2xl bg-[var(--surface)] border border-[var(--line)] space-y-3 text-center">
-          <div className="text-[16px] font-bold">连接本地社交引擎失败</div>
-          <p className="text-[12.5px] text-[var(--muted)]">{loadErr}</p>
-          <button
-            type="button"
-            onClick={refreshState}
-            className="h-9 px-5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
-          >
-            重新连接
-          </button>
+      <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+        <DesktopTitleBar subtitle={t.appTagline} />
+        <div className="flex-1 min-h-0 grid place-items-center p-6">
+          <div className="max-w-md p-6 rounded-2xl bg-[var(--surface)] border border-[var(--line)] space-y-3 text-center">
+            <div className="text-[16px] font-bold">连接本地社交引擎失败</div>
+            <p className="text-[12.5px] text-[var(--muted)]">{loadErr}</p>
+            <button
+              type="button"
+              onClick={refreshState}
+              className="h-9 px-5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              重新连接
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -83,13 +90,18 @@ export const App: React.FC = () => {
 
   if (!state.current_human) {
     return (
-      <ColdStartGate
-        onComplete={(next, openWizard) => {
-          setState(next);
-          if (openWizard) setShowOnboarding(true);
-          if (next.conversations.length > 0) setActiveConvId(next.conversations[0].id);
-        }}
-      />
+      <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+        <DesktopTitleBar subtitle={t.appTagline} />
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <ColdStartGate
+            onComplete={(next, openWizard) => {
+              setState(next);
+              if (openWizard) setShowOnboarding(true);
+              if (next.conversations.length > 0) setActiveConvId(next.conversations[0].id);
+            }}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -97,18 +109,17 @@ export const App: React.FC = () => {
   const pendingFriends = (state.incoming_friends || []).length;
 
   return (
-    <div className="h-screen flex p-3 gap-3 bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+    <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
+      <DesktopTitleBar subtitle={state.current_human.display_name} />
+      <div className="flex-1 min-h-0 flex p-3 gap-3 overflow-hidden">
       {/* Slim Minimal Editorial Rail with Iconists Codex Monochrome Animated Icons */}
       <aside
         aria-label="主导航"
         className="w-[64px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] py-3.5 px-2 flex flex-col items-center justify-between z-20"
       >
         <div className="flex flex-col items-center gap-[18px]">
-          <div
-            title="Council Social"
-            className="w-[34px] h-[34px] rounded-[11px] bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center font-extrabold text-[15px] tracking-tight"
-          >
-            C
+          <div title="Council Social" className="grid place-items-center">
+            <BrandMark size={34} />
           </div>
 
           <div className="flex flex-col items-center gap-1.5">
@@ -259,6 +270,7 @@ export const App: React.FC = () => {
           }
         }}
       />
+      </div>
     </div>
   );
 };

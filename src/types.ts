@@ -337,6 +337,22 @@ export interface CreatedPairingInfo {
   instruction: string;
 }
 
+export interface NetworkStatus {
+  primary_host: string;
+  primary_listen_addr: string;
+  primary_external: boolean;
+  lan_enabled: boolean;
+  lan_port: number;
+  lan_listening: boolean;
+  lan_listen_addr?: string;
+  lan_error?: string;
+  public_base_url?: string;
+  env_public_url?: string;
+  detected_lan_ips: string[];
+  effective_pairing_url: string;
+  is_loopback_only: boolean;
+}
+
 export interface SocialState {
   current_human_id: string;
   current_human: Human | null;
@@ -366,6 +382,7 @@ export interface SocialState {
   audit_valid: boolean;
   audit_broken_at: number;
   db_path: string;
+  network?: NetworkStatus;
   active_conversation_id?: string;
   active_council_id?: string;
   created_conversation_id?: string;

@@ -3,6 +3,7 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { BrandMark } from './DesktopTitleBar';
 import { SpringyInput } from './SpringyInput';
 
 interface Props {
@@ -42,12 +43,10 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--stage)] text-[var(--text)] flex items-center justify-center p-6">
+    <div className="h-full overflow-y-auto bg-[var(--stage)] text-[var(--text)] flex items-center justify-center p-6">
       <div className="w-full max-w-[520px] rounded-[28px] bg-[var(--surface)] border border-[var(--line)] p-8">
         <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center font-extrabold text-[17px]">
-            C
-          </div>
+          <BrandMark size={40} />
           <div>
             <h1 className="text-[22px] font-bold tracking-tight">{t.coldStart.title}</h1>
             <p className="text-[12.5px] text-[var(--text-2)]">{t.appTagline}</p>

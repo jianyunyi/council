@@ -22,6 +22,7 @@ import type {
 import { AvatarOrb } from './AvatarOrb';
 import { ModelConnectionFields } from './ModelConnectionFields';
 import { MorphSelect } from './MorphSelect';
+import { NetworkAccessPanel } from './NetworkAccessPanel';
 import { SpringyInput } from './SpringyInput';
 
 interface Props {
@@ -55,6 +56,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   const [selectedPlatform, setSelectedPlatform] = useState<string>('muse');
   const [pairingInfo, setPairingInfo] = useState<CreatedPairingInfo | null>(null);
   const [generatingCode, setGeneratingCode] = useState(false);
+  const [showNetworkConfig, setShowNetworkConfig] = useState(false);
   const [copiedInstr, setCopiedInstr] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [refreshingPending, setRefreshingPending] = useState(false);
@@ -280,6 +282,38 @@ export const AgentOnboardingModal: React.FC<Props> = ({
 
             {/* Step 2: Generate One-Time Pairing Code (§4.1) */}
             <div className="p-4 rounded-2xl bg-[var(--surface-2)] border border-[var(--line)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--fill-1)] text-[11.5px]">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-[var(--muted)]">接入基址：</span>
+                  <code className="font-mono text-[var(--text)] break-all">
+                    {state.network?.effective_pairing_url || 'http://127.0.0.1:4319'}
+                  </code>
+                  {state.network?.is_loopback_only && (
+                    <span className="text-[var(--orange)]">（仅本机可达，外部/云端 Agent 请先配公网或开局域网监听）</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNetworkConfig((v) => !v)}
+                  className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--fill-2)] text-[11px] font-medium cursor-pointer shrink-0"
+                >
+                  {showNetworkConfig ? '收起网络设置' : '配置公网 / 局域网监听'}
+                </button>
+              </div>
+
+              {showNetworkConfig && (
+                <div className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--line)]">
+                  <NetworkAccessPanel
+                    compact
+                    network={state.network}
+                    onStateChange={onStateChange}
+                    onSaved={() => {
+                      if (pairingInfo) void handleCreatePairing();
+                    }}
+                  />
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-[13.5px] font-bold flex items-center gap-1.5">

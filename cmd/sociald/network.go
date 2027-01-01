@@ -1,0 +1,200 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+
+	"council-social/engine"
+)
+
+type networkRuntime struct {
+	mu                sync.Mutex
+	primaryHost       string
+	primaryAddr       string
+	publicURLOverride string
+	lanListener       net.Listener
+	lanServer         *http.Server
+	lanListenAddr     string
+	lanError          string
+}
+
+func isLoopbackBindHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if h == "" {
+		return false
+	}
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func (srv *Server) applyLANListener(handler http.Handler, cfg engine.NetworkConfig) {
+	if srv.net == nil {
+		return
+	}
+	srv.net.mu.Lock()
+	defer srv.net.mu.Unlock()
+
+	primaryExternal := !isLoopbackBindHost(srv.net.primaryHost)
+	if primaryExternal || !cfg.LANEnabled {
+		if srv.net.lanServer != nil {
+			_ = srv.net.lanServer.Close()
+			srv.net.lanServer = nil
+		}
+		if srv.net.lanListener != nil {
+			_ = srv.net.lanListener.Close()
+			srv.net.lanListener = nil
+		}
+		srv.net.lanListenAddr = ""
+		srv.net.lanError = ""
+		return
+	}
+
+	port := cfg.LANPort
+	if port <= 0 {
+		port = engine.DefaultLANPort
+	}
+	wantAddr := fmt.Sprintf("0.0.0.0:%d", port)
+	if srv.net.lanListener != nil && srv.net.lanListenAddr == wantAddr {
+		srv.net.lanError = ""
+		return
+	}
+	if srv.net.lanServer != nil {
+		_ = srv.net.lanServer.Close()
+		srv.net.lanServer = nil
+		srv.net.lanListener = nil
+		srv.net.lanListenAddr = ""
+	}
+	ln, err := net.Listen("tcp4", wantAddr)
+	if err != nil {
+		srv.net.lanError = fmt.Sprintf("开启局域网监听 %s 失败: %v", wantAddr, err)
+		return
+	}
+	httpSrv := &http.Server{Handler: handler}
+	srv.net.lanListener = ln
+	srv.net.lanServer = httpSrv
+	srv.net.lanListenAddr = ln.Addr().String()
+	srv.net.lanError = ""
+	go func() {
+		_ = httpSrv.Serve(ln)
+	}()
+}
+
+func (srv *Server) networkStatus() map[string]any {
+	cfg := srv.store.GetNetworkConfig()
+	lanIPs := engine.DetectLANIPs()
+	if lanIPs == nil {
+		lanIPs = []string{}
+	}
+
+	var primaryHost, primaryAddr, override, lanAddr, lanErr string
+	var lanListening, primaryExternal bool
+	if srv.net != nil {
+		srv.net.mu.Lock()
+		primaryHost = srv.net.primaryHost
+		primaryAddr = srv.net.primaryAddr
+		override = srv.net.publicURLOverride
+		lanAddr = srv.net.lanListenAddr
+		lanErr = srv.net.lanError
+		lanListening = srv.net.lanListener != nil
+		primaryExternal = !isLoopbackBindHost(primaryHost)
+		srv.net.mu.Unlock()
+	} else {
+		primaryHost = "127.0.0.1"
+		primaryAddr = "127.0.0.1:4319"
+	}
+
+	lanPort := cfg.LANPort
+	if lanPort <= 0 {
+		lanPort = engine.DefaultLANPort
+	}
+	effective := srv.effectiveBaseURL("", "", "")
+	return map[string]any{
+		"primary_host":          primaryHost,
+		"primary_listen_addr":   primaryAddr,
+		"primary_external":      primaryExternal,
+		"lan_enabled":           cfg.LANEnabled || primaryExternal,
+		"lan_port":              lanPort,
+		"lan_listening":         lanListening || primaryExternal,
+		"lan_listen_addr":       lanAddr,
+		"lan_error":             lanErr,
+		"public_base_url":       cfg.PublicBaseURL,
+		"env_public_url":        override,
+		"detected_lan_ips":      lanIPs,
+		"effective_pairing_url": effective,
+		"is_loopback_only":      isLoopbackURL(effective),
+	}
+}
+
+func isLoopbackURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(lower, "://127.0.0.1") ||
+		strings.Contains(lower, "://localhost") ||
+		strings.Contains(lower, "://[::1]")
+}
+
+func (srv *Server) effectiveBaseURL(reqScheme, reqHost, fwdHost string) string {
+	if srv.net != nil {
+		srv.net.mu.Lock()
+		override := srv.net.publicURLOverride
+		primaryHost := srv.net.primaryHost
+		primaryAddr := srv.net.primaryAddr
+		lanAddr := srv.net.lanListenAddr
+		lanActive := srv.net.lanListener != nil
+		srv.net.mu.Unlock()
+
+		if override != "" {
+			return strings.TrimRight(override, "/")
+		}
+		if cfg := srv.store.GetNetworkConfig(); cfg.PublicBaseURL != "" {
+			return strings.TrimRight(cfg.PublicBaseURL, "/")
+		}
+		scheme := reqScheme
+		if scheme == "" {
+			scheme = "http"
+		}
+		if fh := strings.TrimSpace(strings.Split(fwdHost, ",")[0]); fh != "" {
+			return scheme + "://" + fh
+		}
+		if reqHost != "" && !isLoopbackURL(scheme+"://"+reqHost) {
+			return scheme + "://" + reqHost
+		}
+		lanIPs := engine.DetectLANIPs()
+		if !isLoopbackBindHost(primaryHost) {
+			if _, p, err := net.SplitHostPort(primaryAddr); err == nil && len(lanIPs) > 0 && (primaryHost == "0.0.0.0" || primaryHost == "::") {
+				return scheme + "://" + net.JoinHostPort(lanIPs[0], p)
+			}
+			if primaryAddr != "" {
+				return scheme + "://" + primaryAddr
+			}
+		}
+		if lanActive && len(lanIPs) > 0 {
+			if _, p, err := net.SplitHostPort(lanAddr); err == nil {
+				return "http://" + net.JoinHostPort(lanIPs[0], p)
+			}
+		}
+		if reqHost != "" {
+			return scheme + "://" + reqHost
+		}
+		if primaryAddr != "" {
+			return scheme + "://" + primaryAddr
+		}
+	}
+	if reqHost != "" {
+		if reqScheme == "" {
+			reqScheme = "http"
+		}
+		return reqScheme + "://" + reqHost
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(engine.DefaultLANPort)
+}
+
+

@@ -20,7 +20,9 @@ import (
 )
 
 type Server struct {
-	store *engine.Store
+	store     *engine.Store
+	net       *networkRuntime
+	staticDir string
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -45,13 +47,50 @@ func (srv *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) buildClientState(now time.Time) map[string]any {
-	return srv.store.ClientStateSnapshot(now)
+	st := srv.store.ClientStateSnapshot(now)
+	st["network"] = srv.networkStatus()
+	return st
 }
 
 func (srv *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "app": "council-social", "db_path": srv.store.DBPath})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"app":     "council-social",
+			"db_path": srv.store.DBPath,
+			"network": srv.networkStatus(),
+		})
+	})
+	mux.HandleFunc("/api/network/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, srv.networkStatus())
+			return
+		}
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 GET/PUT/POST"))
+			return
+		}
+		var body struct {
+			PublicBaseURL string `json:"public_base_url"`
+			LANEnabled    bool   `json:"lan_enabled"`
+			LANPort       int    `json:"lan_port"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cfg, err := srv.store.UpdateNetworkConfig(engine.NetworkConfig{
+			PublicBaseURL: body.PublicBaseURL,
+			LANEnabled:    body.LANEnabled,
+			LANPort:       body.LANPort,
+		}, time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.applyLANListener(srv.routes(), cfg)
+		srv.handleState(w, r)
 	})
 	mux.HandleFunc("/api/state", srv.handleState)
 	mux.HandleFunc("/api/adapters/detect", func(w http.ResponseWriter, r *http.Request) {
@@ -624,7 +663,7 @@ func (srv *Server) routes() http.Handler {
 			}
 			visited[item.agentID] = true
 			if isSelf, agOwner := srv.store.IsSelfConnectedAgent(item.agentID); isSelf {
-				base := publicBaseURLFromReq(r)
+				base := publicBaseURLFromReq(srv, r)
 				go func(agID, cid string, byOwner bool) {
 					_, _ = srv.store.DispatchWake(context.Background(), agID, cid, "mention", byOwner, base, time.Now().UTC())
 				}(item.agentID, body.ConversationID, item.triggeredByID == agOwner)
@@ -816,10 +855,30 @@ func (srv *Server) routes() http.Handler {
 
 	srv.registerAccessRoutes(mux)
 
+	if srv.staticDir != "" {
+		if st, err := os.Stat(srv.staticDir); err == nil && st.IsDir() {
+			fs := http.FileServer(http.Dir(srv.staticDir))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), string(filepath.Separator))
+				target := filepath.Join(srv.staticDir, clean)
+				if info, err := os.Stat(target); err == nil && !info.IsDir() {
+					fs.ServeHTTP(w, r)
+					return
+				}
+				indexPath := filepath.Join(srv.staticDir, "index.html")
+				if _, err := os.Stat(indexPath); err == nil {
+					http.ServeFile(w, r, indexPath)
+					return
+				}
+				http.NotFound(w, r)
+			})
+		}
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Local-Agent-Key, X-Owner-Human-ID")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -1134,11 +1193,27 @@ func defaultHomeDir() string {
 }
 
 func main() {
+	host := flag.String("host", os.Getenv("SOCIAL_HOST"), "listen host (e.g. 127.0.0.1 or 0.0.0.0)")
 	port := flag.String("port", os.Getenv("SOCIAL_PORT"), "listen port")
+	publicURL := flag.String("public-url", os.Getenv("SOCIAL_PUBLIC_URL"), "public base URL for pairing/install.md/mcp")
+	staticDir := flag.String("static", os.Getenv("SOCIAL_STATIC_DIR"), "optional static frontend dist directory for server deployments")
 	homeDir := flag.String("home", defaultHomeDir(), "isolated social data directory")
 	flag.Parse()
-	if *port == "" {
+	if strings.TrimSpace(*host) == "" {
+		*host = "127.0.0.1"
+	}
+	if strings.TrimSpace(*port) == "" {
 		*port = "4319"
+	}
+	resolvedPublicURL, pubErr := engine.NormalizePublicBaseURL(*publicURL)
+	if pubErr != nil {
+		log.Fatalf("invalid public-url: %v", pubErr)
+	}
+	resolvedStatic := strings.TrimSpace(*staticDir)
+	if resolvedStatic == "" && !isLoopbackBindHost(*host) {
+		if _, err := os.Stat(filepath.Join("dist", "index.html")); err == nil {
+			resolvedStatic = "dist"
+		}
 	}
 
 	store, err := engine.OpenStore(*homeDir)
@@ -1147,7 +1222,24 @@ func main() {
 	}
 	defer store.Close()
 
-	srv := &Server{store: store}
+	addr := net.JoinHostPort(strings.TrimSpace(*host), strings.TrimSpace(*port))
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		log.Fatalf("listen %s failed: %v", addr, err)
+	}
+
+	srv := &Server{
+		store:     store,
+		staticDir: resolvedStatic,
+		net: &networkRuntime{
+			primaryHost:       strings.TrimSpace(*host),
+			primaryAddr:       ln.Addr().String(),
+			publicURLOverride: resolvedPublicURL,
+		},
+	}
+	handler := srv.routes()
+	srv.applyLANListener(handler, store.GetNetworkConfig())
+
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -1155,15 +1247,10 @@ func main() {
 			store.EvaluateCheckinPresence(time.Now().UTC())
 		}
 	}()
-	addr := "127.0.0.1:" + *port
-	ln, err := net.Listen("tcp4", addr)
-	if err != nil {
-		log.Fatalf("listen %s failed: %v", addr, err)
-	}
 	fmt.Printf("SOCIALD_URL=http://%s\n", ln.Addr().String())
 	_ = os.Stdout.Sync()
-	log.Printf("council-social daemon listening on http://%s (db=%s)", ln.Addr().String(), store.DBPath)
-	if err := http.Serve(ln, srv.routes()); err != nil {
+	log.Printf("council-social daemon listening on http://%s (host=%s, db=%s)", ln.Addr().String(), *host, store.DBPath)
+	if err := http.Serve(ln, handler); err != nil {
 		log.Fatal(err)
 	}
 }

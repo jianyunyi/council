@@ -1,8 +1,15 @@
 export function endpoint(base, provider = '', models = false) {
   const url = new URL(base);
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw Error('仅允许 HTTPS 或本机 HTTP');
+  const host = url.hostname.toLowerCase();
+  const isPrivateOrLocal =
+    ['127.0.0.1', 'localhost', '[::1]'].includes(host) ||
+    /^10\.\d+\.\d+\.\d+$/.test(host) ||
+    /^192\.168\.\d+\.\d+$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host) ||
+    /\.(local|internal|lan)$/.test(host) ||
+    !host.includes('.');
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isPrivateOrLocal)) {
+    throw Error('仅允许 HTTPS 或本机/内网 HTTP');
   }
   if (url.username || url.password) {
     throw Error('网关地址不能包含账号或密码');

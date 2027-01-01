@@ -89,6 +89,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ purpose, target_agent_id }),
     }),
+  updateNetworkConfig: (body: { public_base_url: string; lan_enabled: boolean; lan_port: number }) =>
+    req<SocialState>('/api/network/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   revokePairingCode: (pairing_id: string) =>
     req<SocialState>('/api/access/pairing-codes/revoke', {
       method: 'POST',

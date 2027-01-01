@@ -19,6 +19,7 @@ import type { Agent, AgentVisibility, EngineCapabilitySpec, SocialState } from '
 import { AvatarOrb } from './AvatarOrb';
 import { ModelConnectionFields } from './ModelConnectionFields';
 import { MorphSelect } from './MorphSelect';
+import { NetworkAccessPanel } from './NetworkAccessPanel';
 import { SpringyInput } from './SpringyInput';
 
 interface Props {
@@ -570,6 +571,19 @@ export const MeView: React.FC<Props> = ({
                   </div>
                   <ChevronRight size={16} className="text-[var(--muted)]" />
                 </button>
+              </div>
+            </div>
+
+            {/* Group 2.5: Multi-User / Production Network & Pairing Exposure */}
+            <div className="rounded-[24px] bg-[var(--surface-2)] border border-[var(--line)] p-5 space-y-3">
+              <div>
+                <h3 className="text-[15px] font-bold">生产部署与多端接入监听</h3>
+                <p className="text-[11.5px] text-[var(--muted)] mt-0.5">
+                  配置面向广域用户的公网/反向代理地址，或开启局域网监听（0.0.0.0），供外部 AI 模型配对连接
+                </p>
+              </div>
+              <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--line)]">
+                <NetworkAccessPanel network={state.network} onStateChange={onStateChange} />
               </div>
             </div>
 

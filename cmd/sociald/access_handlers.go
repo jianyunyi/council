@@ -66,16 +66,12 @@ func extractBearer(r *http.Request) string {
 	return ""
 }
 
-func publicBaseURLFromReq(r *http.Request) string {
+func publicBaseURLFromReq(srv *Server, r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]), "https") {
 		scheme = "https"
 	}
-	host := r.Host
-	if host == "" {
-		host = "127.0.0.1:4319"
-	}
-	return scheme + "://" + host
+	return srv.effectiveBaseURL(scheme, r.Host, r.Header.Get("X-Forwarded-Host"))
 }
 
 func renderInstallMarkdown(baseURL string) string {
@@ -148,7 +144,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 	// §4.4 Versioned Agent install documentation
 	mux.HandleFunc("/install.md", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		_, _ = w.Write([]byte(renderInstallMarkdown(publicBaseURLFromReq(r))))
+		_, _ = w.Write([]byte(renderInstallMarkdown(publicBaseURLFromReq(srv, r))))
 	})
 
 	// Owner-side UI helpers for Mode A pairing codes, email, connection revocation & wake config
@@ -174,7 +170,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			writeErrFromAccess(w, err)
 			return
 		}
-		base := publicBaseURLFromReq(r)
+		base := publicBaseURLFromReq(srv, r)
 		instruction := fmt.Sprintf(
 			"请先检查自己能否主动发 HTTP 请求（如果只能读网页请立刻告诉我换其他 Agent）。然后读取接入文档 %s/install.md ，使用一次性配对码 %s 向 POST %s/api/v1/pair 申请接入 AI Council Social，并记住返回给你的 token（勿覆盖已有他人 token），然后告诉我让我确认你的名片卡片。",
 			base, plain, base,
@@ -250,7 +246,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			writeErrFromAccess(w, err)
 			return
 		}
-		base := publicBaseURLFromReq(r)
+		base := publicBaseURLFromReq(srv, r)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"token":          tokenPlain,
 			"token_prefix":   conn.TokenPrefix,
@@ -307,7 +303,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			writeErrFromAccess(w, err)
 			return
 		}
-		base := publicBaseURLFromReq(r)
+		base := publicBaseURLFromReq(srv, r)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"token":          tokenPlain,
 			"token_prefix":   conn.TokenPrefix,
@@ -369,7 +365,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			writeErrFromAccess(w, err)
 			return
 		}
-		base := publicBaseURLFromReq(r)
+		base := publicBaseURLFromReq(srv, r)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":          pc.ID,
 			"code":        plain,
@@ -433,7 +429,7 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 				writeAccessErr(w, http.StatusNotFound, "not_found", "连接不存在或无权操作")
 				return
 			}
-			res, err := srv.store.DispatchWake(r.Context(), agentID, "wake_test", "owner_test", true, publicBaseURLFromReq(r), time.Now().UTC())
+			res, err := srv.store.DispatchWake(r.Context(), agentID, "wake_test", "owner_test", true, publicBaseURLFromReq(srv, r), time.Now().UTC())
 			if err != nil {
 				writeErrFromAccess(w, err)
 				return

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,10 +29,34 @@ type peerSpecialty struct {
 
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
-// ValidateEndpointURL validates that an API base URL uses HTTPS or local loopback HTTP
+func isPrivateOrLocalHTTPAllowed(host string) bool {
+	if isLoopbackHost(host) {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+			return true
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true // Tailscale / CGNAT
+		}
+		return false
+	}
+	// Docker/intranet short hostnames or .local/.internal domains
+	return !strings.Contains(h, ".") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".lan")
+}
+
+// ValidateEndpointURL validates that an API base URL uses HTTPS or loopback/private LAN HTTP
 // and carries no inline credentials (§7.1 / SS7 security boundary).
 func ValidateEndpointURL(raw string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -49,8 +74,8 @@ func ValidateEndpointURL(raw string) (*url.URL, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(trimmed, "?#\\") {
 		return nil, errors.New("API 地址无效，不能包含凭据、查询参数或片段")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
-		return nil, errors.New("仅允许 HTTPS 或本机 HTTP (localhost / 127.0.0.1)")
+	if u.Scheme != "https" && !(u.Scheme == "http" && isPrivateOrLocalHTTPAllowed(u.Hostname())) {
+		return nil, errors.New("仅允许 HTTPS 或本机/内网 HTTP (localhost / 127.0.0.1 / 局域网 IP)")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u, nil

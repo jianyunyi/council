@@ -3,18 +3,116 @@
 #[cfg(debug_assertions)]
 use std::path::PathBuf;
 #[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::{
+    ffi::c_void,
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::Mutex,
 };
 use tauri::Manager;
 
-struct DaemonChild(Mutex<Option<Child>>);
+#[cfg(windows)]
+mod win_job {
+    use super::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInfo {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_op: u64,
+        write_op: u64,
+        other_op: u64,
+        read_bytes: u64,
+        write_bytes: u64,
+        other_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInfo {
+        basic_limit_information: BasicLimitInfo,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            info_class: i32,
+            info: *const c_void,
+            info_len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+    }
+
+    pub struct JobHandle(pub *mut c_void);
+    unsafe impl Send for JobHandle {}
+    unsafe impl Sync for JobHandle {}
+
+    pub fn bind_kill_on_close(process_handle: *mut c_void) -> Option<JobHandle> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info = ExtendedLimitInfo::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok_set = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                &info as *const _ as *const c_void,
+                std::mem::size_of::<ExtendedLimitInfo>() as u32,
+            );
+            if ok_set == 0 {
+                return None;
+            }
+            let _ = AssignProcessToJobObject(job, process_handle);
+            Some(JobHandle(job))
+        }
+    }
+}
+
+struct DaemonChild {
+    child: Mutex<Option<Child>>,
+    #[cfg(windows)]
+    _job: Option<win_job::JobHandle>,
+}
 struct BackendUrl(String);
 
+#[cfg(windows)]
+fn spawn_sociald(app: &tauri::AppHandle) -> Result<(Child, String, Option<win_job::JobHandle>), Box<dyn std::error::Error>> {
+    let (child, resolved) = spawn_sociald_inner(app)?;
+    let job = win_job::bind_kill_on_close(child.as_raw_handle() as *mut c_void);
+    Ok((child, resolved, job))
+}
+
+#[cfg(not(windows))]
 fn spawn_sociald(app: &tauri::AppHandle) -> Result<(Child, String), Box<dyn std::error::Error>> {
+    spawn_sociald_inner(app)
+}
+
+fn spawn_sociald_inner(app: &tauri::AppHandle) -> Result<(Child, String), Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     let mut cmd = {
         let _ = app;
@@ -88,21 +186,61 @@ fn api_base_url(state: tauri::State<BackendUrl>) -> String {
     state.0.clone()
 }
 
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+    window.is_maximized().unwrap_or(!is_max)
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            #[cfg(windows)]
+            let (child, url, job) = spawn_sociald(app.handle())?;
+            #[cfg(not(windows))]
             let (child, url) = spawn_sociald(app.handle())?;
-            app.manage(DaemonChild(Mutex::new(Some(child))));
+
+            app.manage(DaemonChild {
+                child: Mutex::new(Some(child)),
+                #[cfg(windows)]
+                _job: job,
+            });
             app.manage(BackendUrl(url));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api_base_url])
+        .invoke_handler(tauri::generate_handler![
+            api_base_url,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close
+        ])
         .build(tauri::generate_context!())
         .expect("构建 Council Social 桌面窗口失败")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(state) = app_handle.try_state::<DaemonChild>() {
-                    if let Ok(mut guard) = state.0.lock() {
+                    if let Ok(mut guard) = state.child.lock() {
                         if let Some(mut child) = guard.take() {
                             let _ = child.kill();
                             let _ = child.wait();
