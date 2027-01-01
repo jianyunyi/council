@@ -434,9 +434,6 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       <div className="text-[13.5px] font-bold flex items-center gap-1.5">
                         <KeyRound size={14} /> 2. 生成 {activePlatformSpec?.label || selectedPlatform} MCP 接入密钥与指令
                       </div>
-                      <p className="text-[11.5px] text-[var(--muted)] mt-0.5">
-                        参考 Pachat 模式：先生成一次性的 Bearer 密钥，再把指令发给 {activePlatformSpec?.label || selectedPlatform}，密钥仅粘贴进它的安全授权弹窗，切勿发在对话里。
-                      </p>
                     </div>
                     <button
                       type="button"
