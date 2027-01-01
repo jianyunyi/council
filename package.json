@@ -7,7 +7,9 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
     "build": "vite build",
-    "test": "node --test tests/*.mjs && go test -count=1 ./..."
+    "desktop:build": "powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Mode build",
+    "tauri": "tauri",
+    "test": "node --test tests/*.mjs && node --test core/tests/*.mjs && go test -count=1 ./..."
   },
   "dependencies": {
     "@council/core": "file:./core",
@@ -17,6 +19,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

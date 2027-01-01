@@ -12,8 +12,35 @@ export function getLocalKey(agentKeyRef: string): string {
   return localAgentKeyMemory.get(agentKeyRef) || '';
 }
 
+let resolvedApiBase: string | null = null;
+
+async function getApiBase(): Promise<string> {
+  if (resolvedApiBase !== null) return resolvedApiBase;
+  if (typeof window !== 'undefined') {
+    const tauri = (
+      window as unknown as {
+        __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    if (tauri && typeof tauri.invoke === 'function') {
+      try {
+        const url = await tauri.invoke('api_base_url');
+        if (typeof url === 'string' && url.startsWith('http://')) {
+          resolvedApiBase = url.replace(/\/+$/, '');
+          return resolvedApiBase;
+        }
+      } catch {
+        // Fallback to relative paths in non-Tauri contexts
+      }
+    }
+  }
+  resolvedApiBase = '';
+  return resolvedApiBase;
+}
+
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const base = await getApiBase();
+  const res = await fetch(`${base}${url}`, {
     headers: {
       'Content-Type': 'application/json',
       ...(options?.headers || {}),

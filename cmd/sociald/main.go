@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1154,8 +1156,14 @@ func main() {
 		}
 	}()
 	addr := "127.0.0.1:" + *port
-	log.Printf("council-social daemon listening on http://%s (db=%s)", addr, store.DBPath)
-	if err := http.ListenAndServe(addr, srv.routes()); err != nil {
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		log.Fatalf("listen %s failed: %v", addr, err)
+	}
+	fmt.Printf("SOCIALD_URL=http://%s\n", ln.Addr().String())
+	_ = os.Stdout.Sync()
+	log.Printf("council-social daemon listening on http://%s (db=%s)", ln.Addr().String(), store.DBPath)
+	if err := http.Serve(ln, srv.routes()); err != nil {
 		log.Fatal(err)
 	}
 }

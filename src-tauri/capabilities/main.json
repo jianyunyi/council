@@ -1,0 +1,5 @@
+{
+  "identifier": "main-events",
+  "webviews": ["main"],
+  "permissions": ["core:default"]
+}

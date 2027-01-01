@@ -17,10 +17,18 @@
         "minWidth": 980,
         "minHeight": 680
       }
-    ]
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "bin/sociald.exe": "sociald.exe"
+    }
   }
 }
