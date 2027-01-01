@@ -59,6 +59,7 @@ export const api = {
   detectEngines: () => req<{ engines: EngineCapabilitySpec[] }>('/api/adapters/detect'),
   fetchModels: (body: {
     agent_id?: string;
+    provider_id?: string;
     engine: string;
     endpoint_url: string;
     local_secret?: string;
@@ -69,6 +70,7 @@ export const api = {
     }),
   testConnection: (body: {
     agent_id?: string;
+    provider_id?: string;
     engine: string;
     endpoint_url: string;
     model_label: string;
@@ -78,6 +80,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  saveModelProvider: (body: {
+    id?: string;
+    name: string;
+    base_url: string;
+    default_model: string;
+    available_models: string[];
+    description?: string;
+    local_secret?: string;
+    last_fetched_at?: string;
+  }) => req<SocialState>('/api/providers', { method: 'POST', body: JSON.stringify(body) }),
+  deleteModelProvider: (provider_id: string) =>
+    req<SocialState>('/api/providers/delete', { method: 'POST', body: JSON.stringify({ provider_id }) }),
   registerHuman: (body: { handle: string; display_name: string; avatar: string; bio: string }) =>
     req<SocialState>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
   updateProfile: (body: { display_name: string; avatar: string; bio: string }) =>
@@ -125,6 +139,7 @@ export const api = {
   deleteAccount: () => req<SocialState>('/api/account/delete', { method: 'POST', body: '{}' }),
 
   connectAgent: (body: {
+    provider_id?: string;
     handle: string;
     display_name: string;
     avatar: string;
@@ -143,6 +158,7 @@ export const api = {
     req<SocialState>('/api/agents/update', { method: 'POST', body: JSON.stringify(body) }),
   configureAgentConnection: (body: {
     agent_id: string;
+    provider_id?: string;
     engine: string;
     model_label: string;
     endpoint_url: string;

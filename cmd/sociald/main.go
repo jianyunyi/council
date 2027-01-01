@@ -99,6 +99,7 @@ func (srv *Server) routes() http.Handler {
 	mux.HandleFunc("/api/adapters/fetch-models", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AgentID     string `json:"agent_id"`
+			ProviderID  string `json:"provider_id"`
 			Engine      string `json:"engine"`
 			EndpointURL string `json:"endpoint_url"`
 			LocalSecret string `json:"local_secret"`
@@ -108,6 +109,9 @@ func (srv *Server) routes() http.Handler {
 			return
 		}
 		secret := strings.TrimSpace(body.LocalSecret)
+		if secret == "" && body.ProviderID != "" {
+			secret = srv.store.GetProviderSecret(srv.store.CurrentHumanID, body.ProviderID)
+		}
 		if secret == "" && body.AgentID != "" {
 			secret = srv.store.GetLocalSecret(srv.store.CurrentHumanID, body.AgentID)
 		}
@@ -126,6 +130,7 @@ func (srv *Server) routes() http.Handler {
 	mux.HandleFunc("/api/adapters/test", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AgentID     string `json:"agent_id"`
+			ProviderID  string `json:"provider_id"`
 			Engine      string `json:"engine"`
 			EndpointURL string `json:"endpoint_url"`
 			ModelLabel  string `json:"model_label"`
@@ -136,6 +141,9 @@ func (srv *Server) routes() http.Handler {
 			return
 		}
 		secret := strings.TrimSpace(body.LocalSecret)
+		if secret == "" && body.ProviderID != "" {
+			secret = srv.store.GetProviderSecret(srv.store.CurrentHumanID, body.ProviderID)
+		}
 		if secret == "" && body.AgentID != "" {
 			secret = srv.store.GetLocalSecret(srv.store.CurrentHumanID, body.AgentID)
 		}
@@ -219,9 +227,57 @@ func (srv *Server) routes() http.Handler {
 		}
 		srv.handleState(w, r)
 	})
+	mux.HandleFunc("/api/providers", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+			return
+		}
+		var body struct {
+			ID              string   `json:"id"`
+			Name            string   `json:"name"`
+			BaseURL         string   `json:"base_url"`
+			DefaultModel    string   `json:"default_model"`
+			AvailableModels []string `json:"available_models"`
+			Description     string   `json:"description"`
+			LocalSecret     string   `json:"local_secret"`
+			LastFetchedAt   string   `json:"last_fetched_at"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := srv.store.SaveModelProvider(
+			srv.store.CurrentHumanID, body.ID, body.Name, body.BaseURL,
+			body.DefaultModel, body.AvailableModels, body.Description,
+			body.LocalSecret, body.LastFetchedAt, time.Now().UTC(),
+		); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/providers/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+			return
+		}
+		var body struct {
+			ProviderID string `json:"provider_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := srv.store.DeleteModelProvider(srv.store.CurrentHumanID, body.ProviderID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
 	mux.HandleFunc("/api/agents/connect", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			OwnerHumanID   string                   `json:"owner_human_id"`
+			ProviderID     string                   `json:"provider_id"`
 			Handle         string                   `json:"handle"`
 			DisplayName    string                   `json:"display_name"`
 			Avatar         string                   `json:"avatar"`
@@ -242,10 +298,14 @@ func (srv *Server) routes() http.Handler {
 		if body.OwnerHumanID == "" {
 			body.OwnerHumanID = srv.store.CurrentHumanID
 		}
+		secret := strings.TrimSpace(body.LocalSecret)
+		if secret == "" && body.ProviderID != "" {
+			secret = srv.store.GetProviderSecret(body.OwnerHumanID, body.ProviderID)
+		}
 		ag, conv, err := srv.store.ConnectAgent(
 			body.OwnerHumanID, body.Handle, body.DisplayName, body.Avatar,
 			body.Engine, body.ModelLabel, body.CapabilityTags,
-			body.Permission, body.ApprovalMode, body.EndpointURL, body.LocalSecret,
+			body.Permission, body.ApprovalMode, body.EndpointURL, secret,
 			body.DailyLimit, body.MonthlyLimit, time.Now().UTC(),
 		)
 		if err != nil {
@@ -294,6 +354,7 @@ func (srv *Server) routes() http.Handler {
 		var body struct {
 			OwnerHumanID        string   `json:"owner_human_id"`
 			AgentID             string   `json:"agent_id"`
+			ProviderID          string   `json:"provider_id"`
 			Engine              string   `json:"engine"`
 			ModelLabel          string   `json:"model_label"`
 			EndpointURL         string   `json:"endpoint_url"`
@@ -309,10 +370,18 @@ func (srv *Server) routes() http.Handler {
 		if body.OwnerHumanID == "" {
 			body.OwnerHumanID = srv.store.CurrentHumanID
 		}
+		secret := strings.TrimSpace(body.LocalSecret)
+		hasSecretUpdate := body.HasSecretUpdate
+		if secret == "" && body.ProviderID != "" {
+			if provSecret := srv.store.GetProviderSecret(body.OwnerHumanID, body.ProviderID); provSecret != "" {
+				secret = provSecret
+				hasSecretUpdate = true
+			}
+		}
 		if _, err := srv.store.ConfigureAgentConnection(
 			body.OwnerHumanID, body.AgentID, body.Engine, body.ModelLabel,
-			body.EndpointURL, body.LocalSecret, body.CapabilityTags,
-			body.HasCapabilityUpdate, body.HasSecretUpdate, time.Now().UTC(),
+			body.EndpointURL, secret, body.CapabilityTags,
+			body.HasCapabilityUpdate, hasSecretUpdate, time.Now().UTC(),
 		); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

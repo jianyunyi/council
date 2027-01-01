@@ -39,6 +39,7 @@ type persistedSnapshot struct {
 	Inbox           []InboxItem                             `json:"inbox,omitempty"`
 	IdempotencySeen map[string]string                       `json:"idempotency_seen,omitempty"`
 	Network         NetworkConfig                           `json:"network,omitempty"`
+	Providers       []*ModelProvider                        `json:"providers,omitempty"`
 }
 
 // Store runs in an isolated social directory & database (council_social.db),
@@ -68,6 +69,7 @@ type Store struct {
 	Inbox           []InboxItem
 	IdempotencySeen map[string]string
 	Network         NetworkConfig
+	Providers       []*ModelProvider
 	AuditLog        []governance.AuditEvent
 	// Local connector secrets kept strictly in local process memory (§7.1: never written to SQLite/logs)
 	localSecrets map[string]string
@@ -206,6 +208,7 @@ func (s *Store) loadFromDB() error {
 		s.IdempotencySeen = snap.IdempotencySeen
 	}
 	s.Network = snap.Network
+	s.Providers = snap.Providers
 	return nil
 }
 
@@ -234,6 +237,7 @@ func (s *Store) persistLocked(now time.Time) error {
 		Inbox:           s.Inbox,
 		IdempotencySeen: s.IdempotencySeen,
 		Network:         s.Network,
+		Providers:       s.Providers,
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {

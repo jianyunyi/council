@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Lock, PlugZap, RefreshCw, Terminal } from 'lucide-react';
+import { CheckCircle2, Link2, Lock, PlugZap, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../api';
-import { API_PROVIDER_PRESETS } from '../data/modelProviders';
-import type { EngineCapabilitySpec } from '../types';
+import { API_PROVIDER_PRESETS, parseProviderImportInput } from '../data/modelProviders';
+import type { EngineCapabilitySpec, ModelProvider } from '../types';
 import { MorphSelect } from './MorphSelect';
 
 interface Props {
@@ -13,6 +13,10 @@ interface Props {
   modelLabel: string;
   agentId?: string;
   hasSavedKey?: boolean;
+  providers?: ModelProvider[];
+  providerHasKey?: Record<string, boolean>;
+  selectedProviderId?: string;
+  onSelectProviderId?: (id: string) => void;
   onChangeEndpointUrl: (v: string) => void;
   onChangeLocalSecret: (v: string) => void;
   onChangeModelLabel: (v: string) => void;
@@ -26,6 +30,10 @@ export const ModelConnectionFields: React.FC<Props> = ({
   modelLabel,
   agentId,
   hasSavedKey,
+  providers = [],
+  providerHasKey = {},
+  selectedProviderId = '',
+  onSelectProviderId,
   onChangeEndpointUrl,
   onChangeLocalSecret,
   onChangeModelLabel,
@@ -37,6 +45,8 @@ export const ModelConnectionFields: React.FC<Props> = ({
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetching, setFetching] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [showImportBar, setShowImportBar] = useState(false);
+  const [importText, setImportText] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showCustomApiForCli, setShowCustomApiForCli] = useState(
     Boolean(endpointUrl && engine !== 'openai-compatible' && engine !== 'custom-acp')
@@ -51,18 +61,25 @@ export const ModelConnectionFields: React.FC<Props> = ({
     [selectedPresetId]
   );
 
+  const activeSavedProvider = useMemo(
+    () => providers.find((p) => p.id === selectedProviderId),
+    [providers, selectedProviderId]
+  );
+
   const modelChoices = useMemo(() => {
     const pool = [
       modelLabel,
       ...fetchedModels,
+      ...(activeSavedProvider?.available_models || []),
       ...(showHttpFields ? activePreset?.models || [] : spec?.preset_models || []),
     ]
       .map((s) => s.trim())
       .filter(Boolean);
     return Array.from(new Set(pool));
-  }, [modelLabel, fetchedModels, showHttpFields, activePreset, spec]);
+  }, [modelLabel, fetchedModels, activeSavedProvider, showHttpFields, activePreset, spec]);
 
   const handleSelectPreset = (presetId: string) => {
+    onSelectProviderId?.('');
     setSelectedPresetId(presetId);
     const p = API_PROVIDER_PRESETS.find((x) => x.id === presetId);
     if (!p) return;
@@ -73,15 +90,31 @@ export const ModelConnectionFields: React.FC<Props> = ({
     setStatusMsg(null);
   };
 
-  const handleFetchModels = async () => {
+  const handleSelectSavedProvider = (prov: ModelProvider) => {
+    onSelectProviderId?.(prov.id);
+    setSelectedPresetId('custom');
+    onChangeEndpointUrl(prov.base_url);
+    if (prov.default_model) onChangeModelLabel(prov.default_model);
+    else if (prov.available_models?.length > 0) onChangeModelLabel(prov.available_models[0]);
+    setFetchedModels(prov.available_models || []);
+    setStatusMsg({
+      ok: true,
+      text: `已切换为自定义提供商「${prov.name}」${providerHasKey[prov.id] ? '（复用已保存密钥）' : ''}`,
+    });
+  };
+
+  const handleFetchModels = async (overrideUrl?: string, overrideKey?: string) => {
+    const url = (overrideUrl ?? endpointUrl).trim();
+    const key = (overrideKey ?? localSecret).trim();
     setFetching(true);
     setStatusMsg(null);
     try {
       const res = await api.fetchModels({
         agent_id: agentId,
+        provider_id: selectedProviderId || undefined,
         engine,
-        endpoint_url: endpointUrl,
-        local_secret: localSecret,
+        endpoint_url: url,
+        local_secret: key,
       });
       setFetchedModels(res.models);
       if (res.models.length > 0 && !res.models.includes(modelLabel)) {
@@ -101,12 +134,33 @@ export const ModelConnectionFields: React.FC<Props> = ({
     }
   };
 
+  const handleImportLinkAndFetch = async () => {
+    const parsed = parseProviderImportInput(importText);
+    if (!parsed || (!parsed.baseUrl && !parsed.apiKey)) {
+      setStatusMsg({ ok: false, text: '无法识别该导入链接，支持 URL、URL|sk-xxx 或 JSON 配置' });
+      return;
+    }
+    onSelectProviderId?.('');
+    setSelectedPresetId('custom');
+    const nextUrl = parsed.baseUrl || endpointUrl;
+    const nextKey = parsed.apiKey || localSecret;
+    if (parsed.baseUrl) onChangeEndpointUrl(parsed.baseUrl);
+    if (parsed.apiKey) onChangeLocalSecret(parsed.apiKey);
+    if (parsed.model) onChangeModelLabel(parsed.model);
+    setShowImportBar(false);
+    setImportText('');
+    if (nextUrl) {
+      await handleFetchModels(nextUrl, nextKey);
+    }
+  };
+
   const handleTest = async () => {
     setTesting(true);
     setStatusMsg(null);
     try {
       const res = await api.testConnection({
         agent_id: agentId,
+        provider_id: selectedProviderId || undefined,
         engine,
         endpoint_url: showHttpFields || isCustomAcp ? endpointUrl : '',
         model_label: modelLabel,
@@ -164,10 +218,62 @@ export const ModelConnectionFields: React.FC<Props> = ({
       {showHttpFields && (
         <>
           <div>
-            <div className="text-[11px] text-[var(--muted)] mb-1.5">快速选择模型供应商（可再自定义 URL 与拉取模型）</div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div className="text-[11px] text-[var(--muted)]">快速选择模型提供商（支持已保存的自定义提供商与直接导入链接）</div>
+              <button
+                type="button"
+                onClick={() => setShowImportBar((v) => !v)}
+                className="text-[11px] font-medium text-[var(--text-2)] hover:text-[var(--text)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Link2 size={11} /> {showImportBar ? '收起导入链接' : '导入链接并拉取模型'}
+              </button>
+            </div>
+
+            {showImportBar && (
+              <div className="mb-2.5 p-2.5 rounded-xl bg-[var(--fill-1)] flex flex-wrap gap-2">
+                <input
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleImportLinkAndFetch();
+                    }
+                  }}
+                  placeholder="粘贴 API 链接 / URL|sk-... / JSON，回车直接拉取可用模型"
+                  className="flex-1 min-w-[200px] h-8 px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-[11.5px] font-mono outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={fetching}
+                  onClick={() => void handleImportLinkAndFetch()}
+                  className="press-scale h-8 px-3 rounded-lg bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {fetching ? '导入中…' : '导入并获取'}
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-1.5">
+              {providers.map((prov) => {
+                const active = selectedProviderId === prov.id;
+                return (
+                  <button
+                    key={prov.id}
+                    type="button"
+                    onClick={() => handleSelectSavedProvider(prov)}
+                    className={`press-scale h-7 px-2.5 rounded-full text-[11.5px] font-semibold cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                        : 'bg-[var(--green-soft)] text-[var(--green)] hover:opacity-85'
+                    }`}
+                  >
+                    ★ {prov.name}
+                  </button>
+                );
+              })}
               {API_PROVIDER_PRESETS.map((preset) => {
-                const active = selectedPresetId === preset.id;
+                const active = !selectedProviderId && selectedPresetId === preset.id;
                 return (
                   <button
                     key={preset.id}
@@ -191,7 +297,10 @@ export const ModelConnectionFields: React.FC<Props> = ({
               <label className="block text-[11px] text-[var(--muted)] mb-1">API Base URL</label>
               <input
                 value={endpointUrl}
-                onChange={(e) => onChangeEndpointUrl(e.target.value)}
+                onChange={(e) => {
+                  onSelectProviderId?.('');
+                  onChangeEndpointUrl(e.target.value);
+                }}
                 placeholder="https://api.openai.com/v1"
                 className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[12.5px] outline-none"
               />
@@ -207,9 +316,11 @@ export const ModelConnectionFields: React.FC<Props> = ({
                 placeholder={
                   activePreset?.requiresKey === false
                     ? '本机 Ollama 无需填写 Key'
-                    : hasSavedKey
-                      ? '本机已保存密钥（留空保持不变）'
-                      : 'sk-...（仅本机使用）'
+                    : (selectedProviderId && providerHasKey[selectedProviderId])
+                      ? '已复用该提供商密钥（留空即可）'
+                      : hasSavedKey
+                        ? '本机已保存密钥（留空保持不变）'
+                        : 'sk-...（仅本机使用）'
                 }
                 className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[12.5px] outline-none"
               />
@@ -263,14 +374,33 @@ export const ModelConnectionFields: React.FC<Props> = ({
           <button
             type="button"
             disabled={fetching}
-            onClick={handleFetchModels}
+            onClick={() => void handleFetchModels()}
             className="press-scale h-8 px-3 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw size={12} className={fetching ? 'animate-spin' : ''} />
-            {fetching ? '拉取中…' : '拉取可用模型'}
+            {fetching ? '拉取中…' : '获取可用模型'}
           </button>
         )}
       </div>
+
+      {fetchedModels.length > 0 && (
+        <div className="max-h-24 overflow-y-auto flex flex-wrap gap-1.5 pt-1">
+          {fetchedModels.slice(0, 24).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => onChangeModelLabel(m)}
+              className={`px-2 py-0.5 rounded-lg text-[11px] font-mono border cursor-pointer transition-colors ${
+                modelLabel === m
+                  ? 'bg-[var(--inverse)] text-[var(--on-inverse)] border-[var(--inverse)]'
+                  : 'bg-[var(--surface)] border-[var(--line)] text-[var(--text-2)] hover:text-[var(--text)]'
+              }`}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
 
       {statusMsg && (
         <div

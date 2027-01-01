@@ -18,6 +18,7 @@ import { t } from '../i18n/zh-CN';
 import type { Agent, AgentVisibility, EngineCapabilitySpec, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
 import { ModelConnectionFields } from './ModelConnectionFields';
+import { ModelProvidersManager } from './ModelProvidersManager';
 import { MorphSelect } from './MorphSelect';
 import { NetworkAccessPanel } from './NetworkAccessPanel';
 import { SpringyInput } from './SpringyInput';
@@ -80,6 +81,7 @@ export const MeView: React.FC<Props> = ({
   const [draftModel, setDraftModel] = useState('');
   const [draftEndpoint, setDraftEndpoint] = useState('');
   const [draftSecret, setDraftSecret] = useState('');
+  const [draftProviderId, setDraftProviderId] = useState('');
   const [draftTags, setDraftTags] = useState('');
   const [savingConn, setSavingConn] = useState(false);
 
@@ -97,6 +99,7 @@ export const MeView: React.FC<Props> = ({
     setDraftModel(ag.model_label);
     setDraftEndpoint(ag.endpoint_url || '');
     setDraftSecret('');
+    setDraftProviderId('');
     setDraftTags((ag.capability_tags || []).join(', '));
   };
 
@@ -297,6 +300,13 @@ export const MeView: React.FC<Props> = ({
 
           {/* Right: Grouped Preferences & Agent Companions */}
           <div className="space-y-5">
+            <ModelProvidersManager
+              providers={state.model_providers || []}
+              providerHasKey={state.provider_has_key || {}}
+              onStateChange={onStateChange}
+              onNotice={setNotice}
+            />
+
             {/* Group 1: My AI Companions & Social Boundaries */}
             <div className="rounded-[24px] bg-[var(--surface-2)] border border-[var(--line)] p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -449,6 +459,10 @@ export const MeView: React.FC<Props> = ({
                             endpointUrl={draftEndpoint}
                             localSecret={draftSecret}
                             modelLabel={draftModel}
+                            providers={state.model_providers}
+                            providerHasKey={state.provider_has_key}
+                            selectedProviderId={draftProviderId}
+                            onSelectProviderId={setDraftProviderId}
                             onChangeEndpointUrl={setDraftEndpoint}
                             onChangeLocalSecret={setDraftSecret}
                             onChangeModelLabel={setDraftModel}
@@ -470,6 +484,7 @@ export const MeView: React.FC<Props> = ({
                                 try {
                                   const nextState = await api.configureAgentConnection({
                                     agent_id: ag.id,
+                                    provider_id: draftProviderId || undefined,
                                     engine: draftEngine,
                                     model_label: draftModel.trim() || draftEngine,
                                     endpoint_url: draftEndpoint.trim(),

@@ -67,7 +67,17 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 	connections := make([]map[string]any, 0)
 	wakeConfigs := make([]map[string]any, 0)
 	inboxPending := make(map[string]int)
+	modelProviders := make([]*ModelProvider, 0)
+	providerHasKey := make(map[string]bool)
 	if cur != nil {
+		for _, p := range s.Providers {
+			if p.OwnerHumanID == cur.ID {
+				modelProviders = append(modelProviders, p)
+				if s.localSecrets["prov:"+p.ID] != "" {
+					providerHasKey[p.ID] = true
+				}
+			}
+		}
 		for _, pc := range s.PairingCodes {
 			if pc.OwnerHumanID == cur.ID {
 				pairingCodes = append(pairingCodes, map[string]any{
@@ -255,6 +265,8 @@ func (s *Store) ClientStateSnapshot(now time.Time) map[string]any {
 		"friend_agents":       friendAgents,
 		"agent_has_key":       agentHasKey,
 		"platforms":           DefaultPlatforms(),
+		"model_providers":     modelProviders,
+		"provider_has_key":    providerHasKey,
 		"pairing_codes":       pairingCodes,
 		"connections":         connections,
 		"wake_configs":        wakeConfigs,

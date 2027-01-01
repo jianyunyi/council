@@ -327,6 +327,19 @@ export interface WakeConfigSummary {
   last_result?: string;
 }
 
+export interface ModelProvider {
+  id: string;
+  owner_human_id: string;
+  name: string;
+  base_url: string;
+  default_model: string;
+  available_models: string[];
+  dialect?: string;
+  description?: string;
+  last_fetched_at?: string;
+  created_at: string;
+}
+
 export interface CreatedPairingInfo {
   id: string;
   code: string;
@@ -365,6 +378,8 @@ export interface SocialState {
   friend_agents: Agent[];
   agent_has_key?: Record<string, boolean>;
   platforms?: PlatformSpec[];
+  model_providers?: ModelProvider[];
+  provider_has_key?: Record<string, boolean>;
   pairing_codes?: PairingCodeSummary[];
   connections?: AgentConnectionSummary[];
   wake_configs?: WakeConfigSummary[];

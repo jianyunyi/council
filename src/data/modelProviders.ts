@@ -111,3 +111,104 @@ export const API_PROVIDER_PRESETS: ApiProviderPreset[] = [
     hint: '支持任何 OpenAI / Anthropic / Ollama 兼容中转地址',
   },
 ];
+
+export interface ParsedProviderImport {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+}
+
+function normalizeImportedUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/[),.;]+$/, '');
+  if (!trimmed) return '';
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^(127\.0\.0\.1|localhost|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
+  try {
+    const u = new URL(withScheme);
+    let path = u.pathname.replace(/\/+$/, '');
+    for (const suffix of ['/chat/completions', '/messages', '/models', '/api/chat', '/api/tags']) {
+      if (path.toLowerCase().endsWith(suffix)) {
+        path = path.slice(0, -suffix.length);
+        break;
+      }
+    }
+    u.pathname = path;
+    u.search = '';
+    u.hash = '';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed;
+  }
+}
+
+function inferProviderName(baseUrl: string): string {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase().replace(/^api\./, '');
+    if (!host) return '自定义供应商';
+    if (host.includes('openrouter')) return 'OpenRouter';
+    if (host.includes('deepseek')) return 'DeepSeek';
+    if (host.includes('anthropic')) return 'Anthropic';
+    if (host.includes('openai')) return 'OpenAI';
+    if (host.includes('moonshot')) return 'Kimi (Moonshot)';
+    if (host.includes('dashscope')) return '通义千问';
+    if (host.includes('bigmodel')) return '智谱 GLM';
+    if (host.includes('generativelanguage')) return 'Gemini';
+    if (host.includes('siliconflow')) return 'SiliconFlow';
+    if (host === '127.0.0.1' || host === 'localhost') return '本机模型服务';
+    return host.split('.')[0] || host;
+  } catch {
+    return '自定义供应商';
+  }
+}
+
+/**
+ * Parses pasted provider links or snippets:
+ * - Plain URL (`https://relay.example.com/v1`, `/v1/models`, `/v1/chat/completions`)
+ * - Delimited `URL|sk-...` or `URL sk-...` or multi-line URL + Key
+ * - JSON config (`base_url` / `baseUrl` / `endpoint`, `api_key` / `apiKey` / `key`, `name`, `model`)
+ */
+export function parseProviderImportInput(raw: string): ParsedProviderImport | null {
+  const input = raw.trim();
+  if (!input) return null;
+
+  if (input.startsWith('{')) {
+    try {
+      const obj = JSON.parse(input) as Record<string, unknown>;
+      const rawUrl = String(obj.base_url || obj.baseUrl || obj.apiBaseUrl || obj.endpoint || obj.url || '').trim();
+      if (rawUrl) {
+        const baseUrl = normalizeImportedUrl(rawUrl);
+        return {
+          name: String(obj.name || obj.provider || inferProviderName(baseUrl)).trim(),
+          baseUrl,
+          apiKey: String(obj.api_key || obj.apiKey || obj.key || obj.token || '').trim() || undefined,
+          model: String(obj.default_model || obj.defaultModel || obj.model || '').trim() || undefined,
+        };
+      }
+    } catch {
+      // fall through to URL extraction
+    }
+  }
+
+  const urlMatch = input.match(/https?:\/\/[^\s|,;"'<>]+/i);
+  const keyMatch = input.match(/\b(sk-[A-Za-z0-9._-]{8,}|AIza[A-Za-z0-9_-]{12,}|Bearer\s+([^\s|,;"']+))/i);
+  let baseUrl = '';
+  if (urlMatch) {
+    baseUrl = normalizeImportedUrl(urlMatch[0]);
+  } else {
+    const firstToken = input.split(/[\s|,]+/).find((p) => p.includes('.') || p.includes(':'));
+    if (firstToken && !/^sk-/i.test(firstToken)) {
+      baseUrl = normalizeImportedUrl(firstToken);
+    }
+  }
+  const apiKey = keyMatch ? (keyMatch[2] || keyMatch[1] || '').trim() : undefined;
+  if (!baseUrl && !apiKey) return null;
+  return {
+    name: baseUrl ? inferProviderName(baseUrl) : undefined,
+    baseUrl: baseUrl || undefined,
+    apiKey,
+  };
+}

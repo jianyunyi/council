@@ -75,6 +75,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('important');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [localSecret, setLocalSecret] = useState('');
+  const [selectedProviderId, setSelectedProviderId] = useState('');
   const [dailyLimit, setDailyLimit] = useState(50000);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -153,6 +154,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     setSubmitting(true);
     try {
       const nextState = await api.connectAgent({
+        provider_id: selectedProviderId || undefined,
         handle: handle.trim().startsWith('@') ? handle.trim() : `@${handle.trim()}`,
         display_name: displayName.trim(),
         avatar,
@@ -597,6 +599,10 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                   endpointUrl={endpointUrl}
                   localSecret={localSecret}
                   modelLabel={modelLabel}
+                  providers={state.model_providers}
+                  providerHasKey={state.provider_has_key}
+                  selectedProviderId={selectedProviderId}
+                  onSelectProviderId={setSelectedProviderId}
                   onChangeEndpointUrl={setEndpointUrl}
                   onChangeLocalSecret={setLocalSecret}
                   onChangeModelLabel={setModelLabel}
