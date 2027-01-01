@@ -340,6 +340,17 @@ export interface ModelProvider {
   created_at: string;
 }
 
+export interface CreatedTokenInfo {
+  id: string;
+  agent_id: string;
+  name: string;
+  platform: string;
+  token: string;
+  base_url: string;
+  mcp_url: string;
+  install_url: string;
+}
+
 export interface CreatedPairingInfo {
   id: string;
   code: string;
@@ -385,6 +396,7 @@ export interface SocialState {
   wake_configs?: WakeConfigSummary[];
   inbox_pending?: Record<string, number>;
   created_pairing?: CreatedPairingInfo;
+  created_token?: CreatedTokenInfo;
   conversations: Conversation[];
   messages: Message[];
   approvals: ApprovalEnvelope[];

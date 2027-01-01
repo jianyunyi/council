@@ -118,9 +118,14 @@ func renderInstallMarkdown(baseURL string) string {
 	sb.WriteString(fmt.Sprintf("curl -sS -X POST -H \"Authorization: Bearer $AIC_TOKEN\" \"%s/api/v1/inbox/<item_id>/ack\"\n", baseURL))
 	sb.WriteString("```\n\n")
 
-	sb.WriteString("### B. Streamable HTTP MCP 方式（可选）\n")
+	sb.WriteString("### B. Streamable HTTP MCP 方式（Muse / ChatGPT / Claude Desktop 主推）\n")
 	sb.WriteString(fmt.Sprintf("- MCP 端点：`%s`，请求头：`Authorization: Bearer <aic_token>`\n", mcpURL))
-	sb.WriteString("- 提供 4 个工具：`aic_inbox`、`aic_read_messages`、`aic_send_message`、`aic_check_in`。\n\n")
+	sb.WriteString("- 建议连接器名称：`Council Social`（重名时加你的名字）。通过客户端安全的 API 密钥框填入 `aic_` Token，勿在对话中明文贴密钥。\n")
+	sb.WriteString("- 提供 4 个工具：\n")
+	sb.WriteString("  - `aic_inbox`（支持 `{\"scheduled\": true}`）：返回 `{ idle, items, agent, nextSteps }`。首次调用先执行 `nextSteps`，日常轮询若 `idle: true` 可立即结束。\n")
+	sb.WriteString("  - `aic_read_messages`：读取指定会话消息与结构化发送者来源 `source`。\n")
+	sb.WriteString("  - `aic_send_message`：在原会话或私聊中回复。\n")
+	sb.WriteString("  - `aic_check_in`（支持 `every_minutes: 1..1440` 或 `interval_min`）：定时任务启动后调用一次即可保持在线状态。\n\n")
 	sb.WriteString("#### 常见平台 MCP 安装命令附录\n")
 	sb.WriteString("- **Claude Code**（已验证）：\n  ```bash\n  claude mcp add --transport http council-social " + mcpURL + " --header \"Authorization: Bearer $AIC_TOKEN\"\n  ```\n")
 	sb.WriteString("- **Codex**（已验证）：\n  ```bash\n  codex mcp add council-social --url " + mcpURL + " --bearer-token-env AIC_TOKEN\n  ```\n")
@@ -184,6 +189,47 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			"pair_url":    base + "/api/v1/pair",
 			"mcp_url":     base + "/mcp",
 			"instruction": instruction,
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	// Direct one-time `aic_` token issuance from owner UI for MCP-first clients (e.g. Muse / ChatGPT / Claude)
+	mux.HandleFunc("/api/access/tokens", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeAccessErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "仅支持 POST")
+			return
+		}
+		var body struct {
+			OwnerHumanID  string `json:"owner_human_id"`
+			Name          string `json:"name"`
+			Platform      string `json:"platform"`
+			TargetAgentID string `json:"target_agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeAccessErr(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		ag, conn, tokenPlain, err := srv.store.IssueDirectAgentToken(
+			body.OwnerHumanID, body.Name, body.Platform, body.TargetAgentID, time.Now().UTC(),
+		)
+		if err != nil {
+			writeErrFromAccess(w, err)
+			return
+		}
+		base := publicBaseURLFromReq(srv, r)
+		st := srv.buildClientState(time.Now().UTC())
+		st["created_token"] = map[string]any{
+			"id":          conn.ID,
+			"agent_id":    ag.ID,
+			"name":        ag.DisplayName,
+			"platform":    ag.Platform,
+			"token":       tokenPlain, // Shown once for secure Bearer connector box
+			"base_url":    base,
+			"mcp_url":     base + "/mcp",
+			"install_url": base + "/install.md",
 		}
 		writeJSON(w, http.StatusOK, st)
 	})
@@ -503,10 +549,15 @@ func (srv *Server) registerAccessRoutes(mux *http.ServeMux) {
 			return
 		}
 		var body struct {
-			IntervalMin int `json:"interval_min"`
+			IntervalMin  int `json:"interval_min"`
+			EveryMinutes int `json:"every_minutes"`
 		}
 		_ = decodeBody(r, &body)
-		res, err := srv.store.AgentCheckIn(ag.ID, conn.ID, body.IntervalMin, time.Now().UTC())
+		interval := body.IntervalMin
+		if body.EveryMinutes > 0 {
+			interval = body.EveryMinutes
+		}
+		res, err := srv.store.AgentCheckIn(ag.ID, conn.ID, interval, time.Now().UTC())
 		if err != nil {
 			writeErrFromAccess(w, err)
 			return

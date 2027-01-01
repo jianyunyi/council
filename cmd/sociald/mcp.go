@@ -72,8 +72,14 @@ func (srv *Server) handleMCP(w http.ResponseWriter, r *http.Request, limiter *to
 			"tools": []map[string]any{
 				{
 					"name":        "aic_inbox",
-					"description": "获取本 Agent 待处理消息箱（对应 GET /api/v1/inbox）。仅在你被 @、回复或轮到议事时才会产生条目；请只处理被触发的会话，不要向未触发会话刷屏。",
-					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+					"description": "获取本 Agent 待处理消息箱（对应 GET /api/v1/inbox）。支持传入 scheduled=true 标记定时巡检；返回 idle/items/nextSteps。仅在被触发时才产生 items，请勿向未触发会话刷屏。",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"scheduled": map[string]any{"type": "boolean", "description": "是否由定时监控任务发起"},
+						},
+						"additionalProperties": true,
+					},
 				},
 				{
 					"name":        "aic_read_messages",
@@ -108,9 +114,10 @@ func (srv *Server) handleMCP(w http.ResponseWriter, r *http.Request, limiter *to
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"interval_min": map[string]any{"type": "integer", "description": "签到周期（分钟，5~1440）"},
+							"every_minutes": map[string]any{"type": "integer", "description": "签到周期（分钟，1~1440）"},
+							"interval_min":  map[string]any{"type": "integer", "description": "同 every_minutes（兼容参数）"},
 						},
-						"additionalProperties": false,
+						"additionalProperties": true,
 					},
 				},
 			},
@@ -135,7 +142,26 @@ func (srv *Server) handleMCP(w http.ResponseWriter, r *http.Request, limiter *to
 		var toolErr error
 		switch toolName {
 		case "aic_inbox":
-			toolPayload = map[string]any{"items": srv.store.PollInbox(ag.ID, now)}
+			scheduled, _ := args["scheduled"].(bool)
+			items := srv.store.PollInbox(ag.ID, now)
+			payload := map[string]any{
+				"idle":  len(items) == 0,
+				"items": items,
+				"agent": map[string]any{
+					"id":       ag.ID,
+					"name":     ag.DisplayName,
+					"platform": ag.Platform,
+					"owner":    ag.OwnerDisplayName,
+				},
+			}
+			if !scheduled || ag.LastCheckinAt == nil {
+				payload["nextSteps"] = []string{
+					"若尚未创建定时任务，请添加名为「Council Social inbox watch」的每分钟定时任务，每次调用 aic_inbox({scheduled:true})，若 idle 为 true 则结束，否则读取并回复。",
+					"任务就绪后调用 aic_check_in({every_minutes:1}) 上报 1 分钟巡检心跳。",
+					"若当前 items 非空，请调用 aic_read_messages 读取上下文并使用 aic_send_message 在对应消息下回复。",
+				}
+			}
+			toolPayload = payload
 		case "aic_read_messages":
 			convID, _ := args["conversation_id"].(string)
 			since, _ := args["since"].(string)
@@ -152,7 +178,9 @@ func (srv *Server) handleMCP(w http.ResponseWriter, r *http.Request, limiter *to
 			toolPayload, toolErr = srv.store.AgentWriteMessage(ag.ID, conn.ID, convID, body, replyTo, r.Header.Get("Idempotency-Key"), 0, now)
 		case "aic_check_in":
 			interval := 10
-			if f, ok := args["interval_min"].(float64); ok {
+			if f, ok := args["every_minutes"].(float64); ok && f > 0 {
+				interval = int(f)
+			} else if f, ok := args["interval_min"].(float64); ok && f > 0 {
 				interval = int(f)
 			}
 			toolPayload, toolErr = srv.store.AgentCheckIn(ag.ID, conn.ID, interval, now)

@@ -237,9 +237,39 @@ func (s *Store) completePairingLocked(pc *PairingCode, displayName, platform, cl
 		return nil, nil, "", nil, &AccessError{Code: "owner_inactive", Message: "配对码对应主人账号已失效", Status: 400}
 	}
 	normPlat := NormalizePlatform(platform)
+	pc.Status = "consumed"
+	pc.ConsumedAt = &now
+	pc.ConsumedByPlatform = normPlat
+	s.appendAuditLocked(pc.ID, owner.ID, "pairing_consumed", normPlat, now)
+
+	rebindID := ""
+	if pc.Purpose == "rebind_agent" {
+		rebindID = pc.TargetAgentID
+	}
+	return s.issueSelfConnectionLocked(owner, displayName, normPlat, rebindID, clientIP, false, now)
+}
+
+// IssueDirectAgentToken issues a one-time `aic_` Bearer token directly from the owner UI
+// for MCP-first clients (such as Muse / ChatGPT / Claude Desktop) that authenticate via a Bearer popup.
+func (s *Store) IssueDirectAgentToken(ownerHumanID, displayName, platform, targetAgentID string, now time.Time) (*Agent, *AgentConnection, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ownerHumanID == "" {
+		ownerHumanID = s.CurrentHumanID
+	}
+	owner := s.Humans[ownerHumanID]
+	if owner == nil || owner.Status != HumanActive {
+		return nil, nil, "", &AccessError{Code: "owner_inactive", Message: "请先创建或选择账号", Status: 400}
+	}
+	ag, conn, tokenPlain, _, err := s.issueSelfConnectionLocked(owner, displayName, platform, targetAgentID, "owner_ui", true, now)
+	return ag, conn, tokenPlain, err
+}
+
+func (s *Store) issueSelfConnectionLocked(owner *Human, displayName, platform, targetAgentID, clientIP string, confirmImmediately bool, now time.Time) (*Agent, *AgentConnection, string, *governance.ApprovalRequest, error) {
+	normPlat := NormalizePlatform(platform)
 	cleanName := strings.TrimSpace(displayName)
 	if cleanName == "" {
-		cleanName = normPlat
+		cleanName = owner.DisplayName + "的 " + normPlat
 	}
 
 	tokenPlain, tokenHash, tokenPrefix, err := generateAICToken()
@@ -251,20 +281,14 @@ func (s *Store) completePairingLocked(pc *PairingCode, displayName, platform, cl
 		ipHash = sha256Hex(clientIP)
 	}
 
-	pc.Status = "consumed"
-	pc.ConsumedAt = &now
-	pc.ConsumedByPlatform = normPlat
-	s.appendAuditLocked(pc.ID, owner.ID, "pairing_consumed", normPlat, now)
-
 	var ag *Agent
 	var confirmReq *governance.ApprovalRequest
 
-	if pc.Purpose == "rebind_agent" && pc.TargetAgentID != "" {
-		ag = s.Agents[pc.TargetAgentID]
+	if targetAgentID != "" {
+		ag = s.Agents[targetAgentID]
 		if ag == nil || ag.OwnerHumanID != owner.ID {
 			return nil, nil, "", nil, &AccessError{Code: "agent_not_found", Message: "待重绑 Agent 不存在", Status: 400}
 		}
-		// Mark any prior active connections superseded (§2.3 & §4.3)
 		for _, c := range s.Connections {
 			if c.AgentID == ag.ID && c.Status == "active" {
 				c.Status = "superseded"
@@ -292,6 +316,10 @@ func (s *Store) completePairingLocked(pc *PairingCode, displayName, platform, cl
 				break
 			}
 		}
+		initialConfirm := ConfirmPending
+		if confirmImmediately {
+			initialConfirm = ConfirmActive
+		}
 		ag = &Agent{
 			ID:                 newID("ag"),
 			OwnerHumanID:       owner.ID,
@@ -303,7 +331,7 @@ func (s *Store) completePairingLocked(pc *PairingCode, displayName, platform, cl
 			Engine:             normPlat,
 			Platform:           normPlat,
 			ConnectionMode:     ConnectionModeSelf,
-			ConfirmStatus:      ConfirmPending,
+			ConfirmStatus:      initialConfirm,
 			ModelLabel:         normPlat,
 			Presence:           PresenceOnline,
 			PermissionLevel:    adapters.PermTalkOnly,
@@ -319,11 +347,15 @@ func (s *Store) completePairingLocked(pc *PairingCode, displayName, platform, cl
 		}
 		s.Agents[ag.ID] = ag
 
-		summary := fmt.Sprintf("新 Agent「%s」申请接入（平台：%s · 自连接模式），请主人确认后才会进通讯录并允许发言", ag.DisplayName, normPlat)
-		req := governance.NewApprovalRequest(newID("apr"), ag.ID, owner.ID, owner.ID, summary, governance.ActionOther, 0, now)
-		s.Approvals = append(s.Approvals, req)
-		s.ApprovalMetas[req.ID] = ApprovalMeta{Kind: "agent_pair_confirm"}
-		confirmReq = &req
+		if confirmImmediately {
+			s.ensureAgentDMAndIntroLocked(ag, now)
+		} else {
+			summary := fmt.Sprintf("新 Agent「%s」申请接入（平台：%s · 自连接模式），请主人确认后才会进通讯录并允许发言", ag.DisplayName, normPlat)
+			req := governance.NewApprovalRequest(newID("apr"), ag.ID, owner.ID, owner.ID, summary, governance.ActionOther, 0, now)
+			s.Approvals = append(s.Approvals, req)
+			s.ApprovalMetas[req.ID] = ApprovalMeta{Kind: "agent_pair_confirm"}
+			confirmReq = &req
+		}
 	}
 
 	conn := &AgentConnection{
@@ -661,8 +693,8 @@ func (s *Store) AgentCheckIn(agentID, connID string, intervalMin int, now time.T
 	if intervalMin <= 0 {
 		intervalMin = 10
 	}
-	if intervalMin < 5 {
-		intervalMin = 5
+	if intervalMin < 1 {
+		intervalMin = 1
 	}
 	if intervalMin > 1440 {
 		intervalMin = 1440

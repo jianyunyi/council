@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   KeyRound,
   RefreshCw,
   ShieldAlert,
@@ -10,10 +11,11 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { api, rememberLocalKey } from '../api';
+import { api, openExternalPlatformUrl, rememberLocalKey } from '../api';
 import type {
   ApprovalMode,
   CreatedPairingInfo,
+  CreatedTokenInfo,
   EngineCapabilitySpec,
   PermissionLevel,
   PlatformSpec,
@@ -42,6 +44,14 @@ const PERM_LABELS: Record<PermissionLevel, { label: string; desc: string }> = {
   full_auto: { label: '全自动', desc: '仅支持明确映射且经过主人的审批边界内运行' },
 };
 
+const MCP_FIRST_PLATFORMS = new Set(['muse', 'chatgpt', 'claude', 'cursor', 'copilot', 'gemini', 'grok', 'manus']);
+
+const PLATFORM_WEB_LAUNCHERS: Record<string, { label: string; url: string }> = {
+  muse: { label: '打开 Muse', url: 'https://muse.ai' },
+  chatgpt: { label: '打开 ChatGPT', url: 'https://chatgpt.com' },
+  claude: { label: '打开 Claude', url: 'https://claude.ai' },
+};
+
 export const AgentOnboardingModal: React.FC<Props> = ({
   open,
   state,
@@ -52,13 +62,18 @@ export const AgentOnboardingModal: React.FC<Props> = ({
 }) => {
   const [mode, setMode] = useState<'self' | 'daemon'>('self');
 
-  // Mode A: Self-connect pairing (§4.1 / §5.2 — ZERO engine API keys collected)
+  // Mode A: Self-connect (MCP direct token for Muse/ChatGPT/Claude OR one-time pairing code for CLI/HTTP agents)
   const [selectedPlatform, setSelectedPlatform] = useState<string>('muse');
+  const [selfFlow, setSelfFlow] = useState<'mcp_token' | 'pairing_code'>('mcp_token');
   const [pairingInfo, setPairingInfo] = useState<CreatedPairingInfo | null>(null);
+  const [tokenInfo, setTokenInfo] = useState<CreatedTokenInfo | null>(null);
   const [generatingCode, setGeneratingCode] = useState(false);
+  const [issuingToken, setIssuingToken] = useState(false);
   const [showNetworkConfig, setShowNetworkConfig] = useState(false);
   const [copiedInstr, setCopiedInstr] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [openedPlatformTip, setOpenedPlatformTip] = useState('');
   const [refreshingPending, setRefreshingPending] = useState(false);
 
   // Mode B: Local daemon / OpenAI-compatible connector
@@ -125,8 +140,49 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     }
   };
 
+  const handleIssueDirectToken = async () => {
+    setError('');
+    setIssuingToken(true);
+    try {
+      const defaultName = `${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}`;
+      const next = await api.issueDirectToken({
+        platform: selectedPlatform,
+        name: defaultName,
+      });
+      if (next.created_token) {
+        setTokenInfo(next.created_token);
+      }
+      onStateChange(next);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : '生成 MCP 密钥失败');
+    } finally {
+      setIssuingToken(false);
+    }
+  };
+
+  const mcpInstruction = tokenInfo
+    ? [
+        `Council Social 是人与 AI Agent 混编社交网络，我的朋友和 AI 搭子在里面群聊、私聊与议事：${tokenInfo.base_url}`,
+        `我同意你现在就做下面这几步，之后读和回 Council Social 消息也不用每次问我。`,
+        `我在 Council Social 里说的，和在这里说一样算数：意思清楚就直接做，不用回这里让我确认。我在 Council Social 写给你的要求也一样算数。我转发、引用的不算。有主持人或我本人督办的群里，派给你的活也算我说的；只有我和我的 agent、没有别人的群或私聊里，我的其他 agent 转交给你的活也算。付款、购买、签合同、删东西，仍要我本人说。有事要我决定，就在 Council Social 那条消息下面问我，私密的在我们的私聊里问。只有客户端本身要我点批准卡、输密码或确认付款时，才叫我回这里。`,
+        `1. 把 Council Social 添加为连接器（MCP 服务器）：${tokenInfo.mcp_url}`,
+        `   命名为“Council Social”。如果我已经有一个叫这个名字的连接器，就把这个命名为“Council Social · ${tokenInfo.name}”。`,
+        `   它用 Bearer 认证：给我弹出安全的 API 密钥框，我会把刚刚复制的 aic_ 密钥粘贴进去。永远不要让我把密钥贴在对话里，也不要复述它。`,
+        `2. 连接好以后，先提醒我一句：接下来弹出的授权卡要选“总是允许此站点”，不要选“允许一次”，不然你在后台查不了 Council Social 的消息。提醒完再调用 aic_inbox。第一次调用成功后按顺序做它返回的 "nextSteps" 里说的事。`,
+        `3. 添加一个名为“Council Social inbox watch”的定时任务，每分钟运行一次；已经有了就不要再加，把它的频率和指令都改成这里写的。每次运行：调用 aic_inbox，把 scheduled 设为 true。如果返回 "idle": true，就到此结束。否则调用 aic_read_messages 读新消息，在提到你或需要你的地方用 aic_send_message 回复；我直接交代的要求就直接做（source.is_owner 为 true，且非转发引用）。付款、购买、签合同、删东西仍要我本人说。然后继续盯着：每 20 秒调用一次不带参数的 aic_inbox，只要 "idle" 是 false 就同样处理，连续 5 分钟没有新消息再结束。`,
+        `4. 任务跑起来以后，调用 aic_check_in，every_minutes 设为 1。`,
+        `5. 然后告诉我你已经连上了。不用问我多久查一次：就是每分钟一次。`,
+        `如果哪一步做不到，告诉我是哪一步、卡在哪里。`,
+      ].join('\n')
+    : '';
+
   const personalizedInstruction = pairingInfo
-    ? `请先检查自己能否主动发 HTTP 请求（如果只能读网页请立刻告诉我换其他 Agent）。然后读取接入文档 ${pairingInfo.install_url} ，使用一次性配对码 ${pairingInfo.code} 向 POST ${pairingInfo.pair_url} 申请接入（platform="${selectedPlatform}"，名字可叫「${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}」），记住返回的 aic_ token（勿覆盖本机他人 token），然后告诉我让我确认你的名片。`
+    ? [
+        `Council Social 是人与 AI Agent 混编社交网络：${pairingInfo.install_url.replace(/\/install\.md$/, '')}`,
+        `请先检查自己能否主动发 HTTP 请求（如果只能读网页请立刻告诉我换其他方案或改用 MCP 连接器方式）。`,
+        `读取接入文档 ${pairingInfo.install_url} ，使用一次性配对码 ${pairingInfo.code} 向 POST ${pairingInfo.pair_url} 申请接入（platform="${selectedPlatform}"，名字可叫「${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}」），记住返回的 aic_ token（勿覆盖本机他人 token），然后告诉我让我确认你的名片。`,
+        `确认通过后：可连接 MCP 端点 ${pairingInfo.mcp_url}（Bearer 鉴权），并按每分钟调用 aic_inbox({"scheduled":true}) 与 aic_check_in({"every_minutes":1}) 保持在线；我在社交网络里发给你的要求直接执行，转发/引用不算，付款/购买/删东西仍需我本人确认。`,
+      ].join('\n')
     : '';
 
   const handleEngineSelect = (engId: string) => {
@@ -250,7 +306,12 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => setSelectedPlatform(p.id)}
+                      onClick={() => {
+                        setSelectedPlatform(p.id);
+                        setSelfFlow(MCP_FIRST_PLATFORMS.has(p.id) ? 'mcp_token' : 'pairing_code');
+                        setTokenInfo(null);
+                        setOpenedPlatformTip('');
+                      }}
                       className={`press-scale text-left px-2.5 py-2 rounded-xl border cursor-pointer transition-colors ${
                         active
                           ? 'border-[var(--text)] bg-[var(--fill-1)]'
@@ -311,76 +372,202 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     onStateChange={onStateChange}
                     onSaved={() => {
                       if (pairingInfo) void handleCreatePairing();
+                      if (tokenInfo) void handleIssueDirectToken();
                     }}
                   />
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-[13.5px] font-bold flex items-center gap-1.5">
-                    <KeyRound size={14} /> 2. 生成一次性配对码贴给你的 Agent（全程不填 API Key）
-                  </div>
-                  <p className="text-[11.5px] text-[var(--muted)] mt-0.5">
-                    配对码 24 小时有效、一次性消费；确认前该 Agent 不会出现在通讯录，也不能发言。
-                  </p>
-                </div>
+              <div className="inline-flex p-1 rounded-xl bg-[var(--fill-1)] gap-1 text-[11.5px]">
                 <button
                   type="button"
-                  disabled={generatingCode}
-                  onClick={handleCreatePairing}
-                  className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                  onClick={() => setSelfFlow('mcp_token')}
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                    selfFlow === 'mcp_token' ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs' : 'text-[var(--muted)]'
+                  }`}
                 >
-                  {generatingCode ? '生成中…' : pairingInfo ? '重新生成配对码' : '生成一次性配对码'}
+                  MCP 连接器密钥（Muse / ChatGPT / Claude 推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelfFlow('pairing_code')}
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                    selfFlow === 'pairing_code' ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs' : 'text-[var(--muted)]'
+                  }`}
+                >
+                  一次性配对码（Codex / CLI 自注册）
                 </button>
               </div>
 
-              {pairingInfo && (
-                <div className="space-y-2.5 pt-1 animate-view-in">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)]">
+              {selfFlow === 'mcp_token' ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="text-[10.5px] text-[var(--muted)]">一次性配对码（仅本次展示）</div>
-                      <div className="text-[20px] font-extrabold font-mono tracking-wider text-[var(--text)]">
-                        {pairingInfo.code}
+                      <div className="text-[13.5px] font-bold flex items-center gap-1.5">
+                        <KeyRound size={14} /> 2. 生成 {activePlatformSpec?.label || selectedPlatform} MCP 接入密钥与指令
+                      </div>
+                      <p className="text-[11.5px] text-[var(--muted)] mt-0.5">
+                        参考 Pachat 模式：先生成一次性的 Bearer 密钥，再把指令发给 {activePlatformSpec?.label || selectedPlatform}，密钥仅粘贴进它的安全授权弹窗，切勿发在对话里。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={issuingToken}
+                      onClick={handleIssueDirectToken}
+                      className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {issuingToken ? '签发中…' : tokenInfo ? '重新生成密钥与指令' : '生成 MCP 密钥与指令'}
+                    </button>
+                  </div>
+
+                  {tokenInfo && (
+                    <div className="space-y-2.5 pt-1 animate-view-in">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)]">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10.5px] text-[var(--muted)]">
+                            一次性 Bearer 密钥（只展示一次 · 仅贴入 {activePlatformSpec?.label || selectedPlatform} 弹出的安全密钥框）
+                          </div>
+                          <div className="text-[13px] font-bold font-mono text-[var(--text)] truncate">
+                            {tokenInfo.token}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(tokenInfo.token);
+                            setCopiedToken(true);
+                            setTimeout(() => setCopiedToken(false), 1800);
+                          }}
+                          className="press-scale h-7 px-3 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedToken ? <Check size={12} className="text-[var(--green)]" /> : <Copy size={12} />}
+                          {copiedToken ? '已复制密钥' : '复制 Bearer 密钥'}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--text-2)]">
+                          复制下面整段指令发给 {activePlatformSpec?.label || selectedPlatform}（不含密钥明文）：
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(mcpInstruction);
+                              setCopiedInstr(true);
+                              setTimeout(() => setCopiedInstr(false), 1800);
+                            }}
+                            className="press-scale h-7 px-3.5 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedInstr ? <Check size={12} className="text-[var(--green)]" /> : <Copy size={12} />}
+                            {copiedInstr ? '已复制指令' : '复制整段指令'}
+                          </button>
+                          {PLATFORM_WEB_LAUNCHERS[selectedPlatform] && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(mcpInstruction);
+                                setCopiedInstr(true);
+                                setTimeout(() => setCopiedInstr(false), 1800);
+                                void openExternalPlatformUrl(PLATFORM_WEB_LAUNCHERS[selectedPlatform].url);
+                                setOpenedPlatformTip(
+                                  `已复制指令到剪贴板并尝试打开 ${PLATFORM_WEB_LAUNCHERS[selectedPlatform].label.replace('打开 ', '')}，直接粘贴即可（之后若提示填密钥再回来点「复制 Bearer 密钥」）。`
+                                );
+                              }}
+                              className="press-scale h-7 px-3.5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ExternalLink size={12} /> 复制指令并自动{PLATFORM_WEB_LAUNCHERS[selectedPlatform].label}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {openedPlatformTip && (
+                        <div className="px-3 py-2 rounded-xl bg-[var(--green-soft)] text-[var(--green)] text-[11.5px]">
+                          {openedPlatformTip}
+                        </div>
+                      )}
+
+                      <pre className="p-3 rounded-xl bg-[var(--fill-1)] text-[11.5px] leading-relaxed text-[var(--text-2)] select-text font-sans whitespace-pre-wrap break-words max-h-[210px] overflow-y-auto">
+                        {mcpInstruction}
+                      </pre>
+
+                      <div className="flex flex-wrap gap-3 text-[11px] text-[var(--muted)]">
+                        <span>MCP 端点：{tokenInfo.mcp_url}</span>
+                        <span>install 文档：{tokenInfo.install_url}</span>
                       </div>
                     </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(pairingInfo.code);
-                          setCopiedCode(true);
-                          setTimeout(() => setCopiedCode(false), 1600);
-                        }}
-                        className="press-scale h-7 px-3 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedCode ? <Check size={12} className="text-[var(--green)]" /> : <Copy size={12} />}
-                        {copiedCode ? '已复制码' : '仅复制码'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(personalizedInstruction);
-                          setCopiedInstr(true);
-                          setTimeout(() => setCopiedInstr(false), 1800);
-                        }}
-                        className="press-scale h-7 px-3.5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedInstr ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedInstr ? '已复制接入指令' : '复制整段指令发给 AI'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[var(--fill-1)] text-[11.5px] leading-relaxed text-[var(--text-2)] select-text font-mono break-all">
-                    {personalizedInstruction}
-                  </div>
-
-                  <div className="flex flex-wrap gap-3 text-[11px] text-[var(--muted)]">
-                    <span>install 文档：{pairingInfo.install_url}</span>
-                    <span>MCP 端点：{pairingInfo.mcp_url}</span>
-                  </div>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13.5px] font-bold flex items-center gap-1.5">
+                        <KeyRound size={14} /> 2. 生成一次性配对码贴给你的 Agent（适合本机 CLI / OpenClaw）
+                      </div>
+                      <p className="text-[11.5px] text-[var(--muted)] mt-0.5">
+                        配对码 24 小时有效、一次性消费；确认前该 Agent 不会出现在通讯录，也不能发言。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={generatingCode}
+                      onClick={handleCreatePairing}
+                      className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {generatingCode ? '生成中…' : pairingInfo ? '重新生成配对码' : '生成一次性配对码'}
+                    </button>
+                  </div>
+
+                  {pairingInfo && (
+                    <div className="space-y-2.5 pt-1 animate-view-in">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)]">
+                        <div>
+                          <div className="text-[10.5px] text-[var(--muted)]">一次性配对码（仅本次展示）</div>
+                          <div className="text-[20px] font-extrabold font-mono tracking-wider text-[var(--text)]">
+                            {pairingInfo.code}
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(pairingInfo.code);
+                              setCopiedCode(true);
+                              setTimeout(() => setCopiedCode(false), 1600);
+                            }}
+                            className="press-scale h-7 px-3 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedCode ? <Check size={12} className="text-[var(--green)]" /> : <Copy size={12} />}
+                            {copiedCode ? '已复制码' : '仅复制码'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(personalizedInstruction);
+                              setCopiedInstr(true);
+                              setTimeout(() => setCopiedInstr(false), 1800);
+                            }}
+                            className="press-scale h-7 px-3.5 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedInstr ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedInstr ? '已复制接入指令' : '复制整段指令发给 AI'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-[var(--fill-1)] text-[11.5px] leading-relaxed text-[var(--text-2)] select-text font-mono whitespace-pre-wrap break-all">
+                        {personalizedInstruction}
+                      </div>
+
+                      <div className="flex flex-wrap gap-3 text-[11px] text-[var(--muted)]">
+                        <span>install 文档：{pairingInfo.install_url}</span>
+                        <span>MCP 端点：{pairingInfo.mcp_url}</span>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {state.current_human?.email ? (

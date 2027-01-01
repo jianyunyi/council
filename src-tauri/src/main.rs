@@ -212,6 +212,27 @@ fn window_close(window: tauri::WebviewWindow) {
     let _ = window.close();
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let allowed = ["https://muse.ai", "https://chatgpt.com", "https://claude.ai"];
+    if !allowed.iter().any(|prefix| url.starts_with(prefix)) {
+        return Err(String::from("不支持打开该外部地址"));
+    }
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -233,7 +254,8 @@ fn main() {
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
-            window_close
+            window_close,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("构建 Council Social 桌面窗口失败")

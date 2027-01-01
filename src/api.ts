@@ -1,5 +1,20 @@
 import type { EngineCapabilitySpec, SocialState } from './types';
 
+export async function openExternalPlatformUrl(url: string): Promise<void> {
+  const tauri = (window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+  }).__TAURI_INTERNALS__;
+  if (tauri?.invoke) {
+    try {
+      await tauri.invoke('open_external_url', { url });
+      return;
+    } catch {
+      // fall back to window.open
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 // Local in-memory secret vault: kept strictly on the client/local connector per §7.1 (NEVER stored in DB or URLs)
 const localAgentKeyMemory = new Map<string, string>();
 
@@ -102,6 +117,11 @@ export const api = {
     req<SocialState>('/api/access/pairing-codes', {
       method: 'POST',
       body: JSON.stringify({ purpose, target_agent_id }),
+    }),
+  issueDirectToken: (body: { name?: string; platform: string; target_agent_id?: string }) =>
+    req<SocialState>('/api/access/tokens', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   updateNetworkConfig: (body: { public_base_url: string; lan_enabled: boolean; lan_port: number }) =>
     req<SocialState>('/api/network/config', {
