@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +18,7 @@ import (
 
 var (
 	tryCloudflareRe = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
-	lhrTunnelRe     = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.(?:lhr\.life|localhost\.run)`)
+	lhrTunnelRe     = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.lhr\.life`)
 )
 
 func findCloudflaredBinary() string {
@@ -84,11 +85,16 @@ func verifyTunnelReachable(publicURL string) error {
 			lastErr = err
 			continue
 		}
+		var payload struct {
+			OK  bool   `json:"ok"`
+			App string `json:"app"`
+		}
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&payload)
 		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && decErr == nil && payload.OK && payload.App == "council-social" {
 			return nil
 		}
-		lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+		lastErr = fmt.Errorf("HTTP %d (app=%q)", resp.StatusCode, payload.App)
 	}
 	if lastErr == nil {
 		lastErr = errors.New("公网探活未返回 200")
