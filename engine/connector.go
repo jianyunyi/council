@@ -320,7 +320,7 @@ func TestAgentConnection(ctx context.Context, engineID, rawBase, modelLabel, api
 			if sp.CLIFound || sp.AuthFound {
 				return fmt.Sprintf("本机 %s 就绪（CLI=%v, Auth=%v）", sp.Label, sp.CLIFound, sp.AuthFound), sp.Protocol, latencyMs, 0, nil
 			}
-			return "", sp.Protocol, latencyMs, 0, fmt.Errorf("未探测到本机 %s CLI 或登录目录，可在下方填写模型 API Endpoint 兜底", sp.Label)
+			return "", sp.Protocol, latencyMs, 0, fmt.Errorf("未探测到本机 %s CLI 或登录目录，可在下方填写模型 API Endpoint 连接", sp.Label)
 		}
 	}
 	return "", "", 0, 0, fmt.Errorf("未知引擎：%s", engineID)
