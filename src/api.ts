@@ -128,6 +128,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+  startPublicTunnel: () => req<SocialState>('/api/network/tunnel/start', { method: 'POST', body: '{}' }),
+  stopPublicTunnel: () => req<SocialState>('/api/network/tunnel/stop', { method: 'POST', body: '{}' }),
   revokePairingCode: (pairing_id: string) =>
     req<SocialState>('/api/access/pairing-codes/revoke', {
       method: 'POST',

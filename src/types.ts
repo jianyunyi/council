@@ -375,6 +375,10 @@ export interface NetworkStatus {
   detected_lan_ips: string[];
   effective_pairing_url: string;
   is_loopback_only: boolean;
+  tunnel_available?: boolean;
+  tunnel_running?: boolean;
+  tunnel_url?: string;
+  tunnel_error?: string;
 }
 
 export interface SocialState {

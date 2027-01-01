@@ -70,6 +70,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   const [generatingCode, setGeneratingCode] = useState(false);
   const [issuingToken, setIssuingToken] = useState(false);
   const [showNetworkConfig, setShowNetworkConfig] = useState(false);
+  const [startingTunnel, setStartingTunnel] = useState(false);
   const [copiedInstr, setCopiedInstr] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -352,16 +353,43 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     {state.network?.effective_pairing_url || 'http://127.0.0.1:4319'}
                   </code>
                   {state.network?.is_loopback_only && (
-                    <span className="text-[var(--orange)]">（仅本机可达，外部/云端 Agent 请先配公网或开局域网监听）</span>
+                    <span className="text-[var(--orange)]">
+                      （仅本机 127.0.0.1 可达；云端 {activePlatformSpec?.label || selectedPlatform} 无法访问本机，请点右侧开启公网隧道）
+                    </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNetworkConfig((v) => !v)}
-                  className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--fill-2)] text-[11px] font-medium cursor-pointer shrink-0"
-                >
-                  {showNetworkConfig ? '收起网络设置' : '配置公网 / 局域网监听'}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {state.network?.tunnel_available && !state.network?.tunnel_running && (
+                    <button
+                      type="button"
+                      disabled={startingTunnel}
+                      onClick={async () => {
+                        setError('');
+                        setStartingTunnel(true);
+                        try {
+                          const next = await api.startPublicTunnel();
+                          onStateChange(next);
+                          if (pairingInfo) void handleCreatePairing();
+                          if (tokenInfo) void handleIssueDirectToken();
+                        } catch (e: unknown) {
+                          setError(e instanceof Error ? e.message : '开启公网隧道失败');
+                        } finally {
+                          setStartingTunnel(false);
+                        }
+                      }}
+                      className="press-scale px-2.5 py-1 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {startingTunnel ? '分配域名中…' : '一键开启公网隧道'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowNetworkConfig((v) => !v)}
+                    className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--fill-2)] text-[11px] font-medium cursor-pointer"
+                  >
+                    {showNetworkConfig ? '收起网络设置' : '公网 / 局域网设置'}
+                  </button>
+                </div>
               </div>
 
               {showNetworkConfig && (

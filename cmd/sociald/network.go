@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,10 @@ type networkRuntime struct {
 	lanServer         *http.Server
 	lanListenAddr     string
 	lanError          string
+	tunnelCmd         *exec.Cmd
+	tunnelURL         string
+	tunnelProvider    string
+	tunnelError       string
 }
 
 func isLoopbackBindHost(host string) bool {
@@ -95,8 +100,8 @@ func (srv *Server) networkStatus() map[string]any {
 		lanIPs = []string{}
 	}
 
-	var primaryHost, primaryAddr, override, lanAddr, lanErr string
-	var lanListening, primaryExternal bool
+	var primaryHost, primaryAddr, override, lanAddr, lanErr, tunnelURL, tunnelProv, tunnelErr string
+	var lanListening, primaryExternal, tunnelRunning bool
 	if srv.net != nil {
 		srv.net.mu.Lock()
 		primaryHost = srv.net.primaryHost
@@ -106,6 +111,10 @@ func (srv *Server) networkStatus() map[string]any {
 		lanErr = srv.net.lanError
 		lanListening = srv.net.lanListener != nil
 		primaryExternal = !isLoopbackBindHost(primaryHost)
+		tunnelURL = srv.net.tunnelURL
+		tunnelProv = srv.net.tunnelProvider
+		tunnelErr = srv.net.tunnelError
+		tunnelRunning = srv.net.tunnelCmd != nil && srv.net.tunnelURL != ""
 		srv.net.mu.Unlock()
 	} else {
 		primaryHost = "127.0.0.1"
@@ -117,6 +126,7 @@ func (srv *Server) networkStatus() map[string]any {
 		lanPort = engine.DefaultLANPort
 	}
 	effective := srv.effectiveBaseURL("", "", "")
+	tunnelAvailable := findSSHBinary() != "" || findCloudflaredBinary() != ""
 	return map[string]any{
 		"primary_host":          primaryHost,
 		"primary_listen_addr":   primaryAddr,
@@ -131,6 +141,11 @@ func (srv *Server) networkStatus() map[string]any {
 		"detected_lan_ips":      lanIPs,
 		"effective_pairing_url": effective,
 		"is_loopback_only":      isLoopbackURL(effective),
+		"tunnel_available":      tunnelAvailable,
+		"tunnel_running":        tunnelRunning,
+		"tunnel_url":            tunnelURL,
+		"tunnel_provider":       tunnelProv,
+		"tunnel_error":          tunnelErr,
 	}
 }
 
@@ -149,6 +164,7 @@ func (srv *Server) effectiveBaseURL(reqScheme, reqHost, fwdHost string) string {
 		primaryAddr := srv.net.primaryAddr
 		lanAddr := srv.net.lanListenAddr
 		lanActive := srv.net.lanListener != nil
+		tunnelURL := srv.net.tunnelURL
 		srv.net.mu.Unlock()
 
 		if override != "" {
@@ -156,6 +172,9 @@ func (srv *Server) effectiveBaseURL(reqScheme, reqHost, fwdHost string) string {
 		}
 		if cfg := srv.store.GetNetworkConfig(); cfg.PublicBaseURL != "" {
 			return strings.TrimRight(cfg.PublicBaseURL, "/")
+		}
+		if tunnelURL != "" {
+			return strings.TrimRight(tunnelURL, "/")
 		}
 		scheme := reqScheme
 		if scheme == "" {

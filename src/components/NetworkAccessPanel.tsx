@@ -20,6 +20,7 @@ export const NetworkAccessPanel: React.FC<Props> = ({
   const [lanPort, setLanPort] = useState(String(network?.lan_port || 4319));
   const [publicUrl, setPublicUrl] = useState(network?.public_base_url || '');
   const [saving, setSaving] = useState(false);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
   const [err, setErr] = useState('');
   const [savedTip, setSavedTip] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -79,11 +80,70 @@ export const NetworkAccessPanel: React.FC<Props> = ({
         )}
       </div>
 
-      {(err || network?.lan_error) && (
+      {(err || network?.lan_error || network?.tunnel_error) && (
         <div className="px-3 py-2 rounded-xl bg-[var(--red-soft)] text-[var(--red)] text-[11.5px]">
-          {err || network?.lan_error}
+          {err || network?.tunnel_error || network?.lan_error}
         </div>
       )}
+
+      {/* One-click Public HTTPS Tunnel */}
+      <div className="p-3 rounded-xl bg-[var(--fill-1)] flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-semibold">
+            一键公网 HTTPS 隧道（零配置穿透 · 面向云端 Muse / ChatGPT）
+          </div>
+          <div className="text-[11px] text-[var(--muted)] mt-0.5 break-all">
+            {network?.tunnel_running
+              ? `公网隧道已连通：${network.tunnel_url}`
+              : network?.tunnel_available
+                ? '无需域名与服务器，点击即可把当前本机服务暴露成真实可达的 https:// 公网地址（支持系统 OpenSSH / cloudflared 自动切换与实时探活）'
+                : '本机未检测到 OpenSSH 或 cloudflared，请配置自己的公网域名'}
+          </div>
+        </div>
+        {network?.tunnel_running ? (
+          <button
+            type="button"
+            disabled={tunnelBusy}
+            onClick={async () => {
+              setErr('');
+              setTunnelBusy(true);
+              try {
+                const next = await api.stopPublicTunnel();
+                onStateChange(next);
+                onSaved?.(next);
+              } catch (e: unknown) {
+                setErr(e instanceof Error ? e.message : '关闭隧道失败');
+              } finally {
+                setTunnelBusy(false);
+              }
+            }}
+            className="press-scale h-8 px-3.5 rounded-xl bg-[var(--red-soft)] text-[var(--red)] text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            {tunnelBusy ? '关闭中…' : '关闭公网隧道'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={tunnelBusy || !network?.tunnel_available}
+            onClick={async () => {
+              setErr('');
+              setTunnelBusy(true);
+              try {
+                const next = await api.startPublicTunnel();
+                onStateChange(next);
+                onSaved?.(next);
+              } catch (e: unknown) {
+                setErr(e instanceof Error ? e.message : '开启公网隧道失败');
+              } finally {
+                setTunnelBusy(false);
+              }
+            }}
+            className="press-scale h-8 px-3.5 rounded-xl bg-[var(--inverse)] text-[var(--on-inverse)] text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            {tunnelBusy ? '正在分配公网域名…' : '一键开启公网隧道'}
+          </button>
+        )}
+      </div>
 
       {savedTip && (
         <div className="px-3 py-2 rounded-xl bg-[var(--green-soft)] text-[var(--green)] text-[11.5px]">

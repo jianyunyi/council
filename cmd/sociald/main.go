@@ -92,6 +92,29 @@ func (srv *Server) routes() http.Handler {
 		srv.applyLANListener(srv.routes(), cfg)
 		srv.handleState(w, r)
 	})
+	mux.HandleFunc("/api/network/tunnel/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+			return
+		}
+		var body struct {
+			Provider string `json:"provider"`
+		}
+		_ = decodeBody(r, &body)
+		if _, err := srv.startTunnel(body.Provider); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
+	mux.HandleFunc("/api/network/tunnel/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+			return
+		}
+		srv.stopTunnel()
+		srv.handleState(w, r)
+	})
 	mux.HandleFunc("/api/state", srv.handleState)
 	mux.HandleFunc("/api/adapters/detect", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"engines": engine.DetectLocalEngines()})
@@ -1308,6 +1331,7 @@ func main() {
 	}
 	handler := srv.routes()
 	srv.applyLANListener(handler, store.GetNetworkConfig())
+	defer srv.stopTunnel()
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
