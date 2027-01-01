@@ -46,6 +46,29 @@ const PERM_LABELS: Record<PermissionLevel, { label: string; desc: string }> = {
 
 const MCP_FIRST_PLATFORMS = new Set(['muse', 'chatgpt', 'claude', 'cursor', 'copilot', 'gemini', 'grok', 'manus']);
 
+const CLOUD_PLATFORMS = new Set([
+  'muse',
+  'chatgpt',
+  'claude',
+  'manus',
+  'grok',
+  'gemini',
+  'deepseek',
+  'doubao',
+  'qwen',
+  'kimi',
+]);
+
+const isLoopbackUrl = (raw?: string) => {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+  } catch {
+    return raw.includes('127.0.0.1') || raw.includes('localhost');
+  }
+};
+
 const PLATFORM_WEB_LAUNCHERS: Record<string, { label: string; url: string }> = {
   muse: { label: '打开 Muse', url: 'https://muse.ai' },
   chatgpt: { label: '打开 ChatGPT', url: 'https://chatgpt.com' },
@@ -125,10 +148,47 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   );
   const activeSpec = engines.find((e) => e.id === selectedEngine);
 
+  const needsCloudPublicUrl = CLOUD_PLATFORMS.has(selectedPlatform);
+
+  const ensurePublicUrlIfNeeded = async (): Promise<boolean> => {
+    if (!needsCloudPublicUrl) return true;
+    if (!state.network?.is_loopback_only) return true;
+    if (!state.network?.tunnel_available || state.network?.tunnel_running) {
+      if (state.network?.is_loopback_only) {
+        setShowNetworkConfig(true);
+        setError(
+          `当前仅监听本机 127.0.0.1，且本机未检测到可用内置隧道工具。请在下方「公网 / 局域网设置」填写公网访问地址后再生成云端 ${
+            activePlatformSpec?.label || selectedPlatform
+          } 指令。`
+        );
+        return false;
+      }
+      return true;
+    }
+    setStartingTunnel(true);
+    try {
+      const tunnelState = await api.startPublicTunnel();
+      onStateChange(tunnelState);
+      return !tunnelState.network?.is_loopback_only;
+    } catch (e: unknown) {
+      setShowNetworkConfig(true);
+      setError(
+        `自动开启公网隧道失败：${e instanceof Error ? e.message : '连接超时'}。云端 ${
+          activePlatformSpec?.label || selectedPlatform
+        } 无法访问本机 127.0.0.1，请重试开启或填写自定义公网域名。`
+      );
+      return false;
+    } finally {
+      setStartingTunnel(false);
+    }
+  };
+
   const handleCreatePairing = async () => {
     setError('');
     setGeneratingCode(true);
     try {
+      const ok = await ensurePublicUrlIfNeeded();
+      if (!ok) return;
       const next = await api.createPairingCode('new_agent');
       if (next.created_pairing) {
         setPairingInfo(next.created_pairing);
@@ -145,6 +205,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     setError('');
     setIssuingToken(true);
     try {
+      const ok = await ensurePublicUrlIfNeeded();
+      if (!ok) return null;
       const defaultName = `${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}`;
       const next = await api.issueDirectToken({
         platform: selectedPlatform,
@@ -154,8 +216,10 @@ export const AgentOnboardingModal: React.FC<Props> = ({
         setTokenInfo(next.created_token);
       }
       onStateChange(next);
+      return next.created_token ?? null;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : '生成 MCP 密钥失败');
+      return null;
     } finally {
       setIssuingToken(false);
     }
@@ -369,7 +433,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     {state.network?.effective_pairing_url || 'http://127.0.0.1:4319'}
                   </code>
                   {state.network?.is_loopback_only && (
-                    <span className="text-[var(--orange)]">
+                    <span className="text-[var(--amber)]">
                       （仅本机 127.0.0.1 可达；云端 {activePlatformSpec?.label || selectedPlatform} 无法访问本机，请点右侧开启公网隧道）
                     </span>
                   )}
@@ -453,13 +517,37 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     </div>
                     <button
                       type="button"
-                      disabled={issuingToken}
-                      onClick={handleIssueDirectToken}
+                      disabled={issuingToken || startingTunnel}
+                      onClick={() => void handleIssueDirectToken()}
                       className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      {issuingToken ? '签发中…' : tokenInfo ? '重新生成密钥与指令' : '生成 MCP 密钥与指令'}
+                      {startingTunnel
+                        ? '正在开启公网隧道并签发…'
+                        : issuingToken
+                          ? '签发中…'
+                          : tokenInfo
+                            ? '重新生成密钥与指令'
+                            : needsCloudPublicUrl && state.network?.is_loopback_only
+                              ? '开启公网隧道并生成指令'
+                              : '生成 MCP 密钥与指令'}
                     </button>
                   </div>
+
+                  {tokenInfo && needsCloudPublicUrl && (isLoopbackUrl(tokenInfo.mcp_url) || isLoopbackUrl(tokenInfo.base_url)) && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-[11.5px] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        当前指令仍是本机地址（127.0.0.1），云端 {activePlatformSpec?.label || selectedPlatform} 无法连接。请开启公网隧道并刷新指令：
+                      </span>
+                      <button
+                        type="button"
+                        disabled={startingTunnel || issuingToken}
+                        onClick={() => void handleIssueDirectToken()}
+                        className="press-scale px-3 py-1 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {startingTunnel ? '开启中…' : '开启公网隧道并刷新'}
+                      </button>
+                    </div>
+                  )}
 
                   {tokenInfo && (
                     <div className="space-y-2.5 pt-1 animate-view-in">
