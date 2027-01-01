@@ -113,6 +113,9 @@ func buildCandidateModelURLs(rawBase, dialect string) ([]string, error) {
 			if lp == "" || (!strings.HasSuffix(lp, "/v1") && !strings.HasSuffix(lp, "/v2") && !strings.Contains(lp, "/v1beta") && !strings.Contains(lp, "/paas/v4")) {
 				candidates = append(candidates, stripped+"/v1/models")
 			}
+			if isLoopbackHost(su.Hostname()) && su.Scheme != "" && su.Host != "" {
+				candidates = append(candidates, su.Scheme+"://"+su.Host+"/api/tags")
+			}
 		}
 	}
 

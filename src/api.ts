@@ -196,7 +196,7 @@ export const api = {
   voteCouncilRef: (council_id: string, agent_id: string, proposal_id: string) =>
     req<SocialState>('/api/councils/vote', { method: 'POST', body: JSON.stringify({ council_id, agent_id, proposal_id }) }),
   decideCouncil: (body: Record<string, unknown>) =>
-    req<SocialState>('/api/councils/decide', { method: JSON.stringify ? JSON.stringify(body) : String(body) }),
+    req<SocialState>('/api/councils/decide', { method: 'POST', body: JSON.stringify(body) }),
   addCouncilBudget: (council_id: string, extra_tokens: number, extra_rounds: number) =>
     req<SocialState>('/api/councils/budget', { method: 'POST', body: JSON.stringify({ council_id, extra_tokens, extra_rounds }) }),
   updateActionItem: (council_id: string, item_id: string, status: string) =>
