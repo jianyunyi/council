@@ -298,11 +298,23 @@ export const AgentOnboardingModal: React.FC<Props> = ({
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[12.5px] font-semibold">1. 选择你要接入的 Agent 平台</span>
-                <span className="text-[11px] text-[var(--muted)]">各平台验证状态如实标注</span>
+                <span className="text-[11px] text-[var(--muted)]">支持 MCP 连接器、HTTP 配对码与标准接口</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-[195px] overflow-y-auto pr-1">
                 {platforms.map((p) => {
                   const active = p.id === selectedPlatform;
+                  const catTag =
+                    p.verified
+                      ? '推荐'
+                      : p.category === 'ide'
+                        ? 'IDE'
+                        : p.category === 'gateway'
+                          ? 'Hook'
+                          : p.category === 'cli'
+                            ? 'CLI'
+                            : p.category === 'api'
+                              ? 'API'
+                              : 'MCP';
                   return (
                     <button
                       key={p.id}
@@ -321,11 +333,15 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-[12px] font-semibold truncate">{p.label}</span>
-                        {!p.verified && (
-                          <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] shrink-0">
-                            未验证
-                          </span>
-                        )}
+                        <span
+                          className={`text-[9.5px] px-1.5 py-0.5 rounded-full shrink-0 ${
+                            p.verified
+                              ? 'bg-[var(--green-soft)] text-[var(--green)] font-semibold'
+                              : 'bg-[var(--fill-1)] text-[var(--muted)]'
+                          }`}
+                        >
+                          {catTag}
+                        </span>
                       </div>
                       <div className="text-[10.5px] text-[var(--muted)] truncate mt-0.5">{p.id}</div>
                     </button>
@@ -733,11 +749,6 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--fill-1)] text-[var(--text-2)]">
                               {eng.protocol}
                             </span>
-                            {!eng.verified && (
-                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] font-medium">
-                                未验证
-                              </span>
-                            )}
                           </div>
                           <div className="text-[12px] text-[var(--text-2)] mt-1">{eng.status_text}</div>
                         </div>

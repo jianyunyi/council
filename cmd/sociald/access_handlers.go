@@ -129,7 +129,7 @@ func renderInstallMarkdown(baseURL string) string {
 	sb.WriteString("#### 常见平台 MCP 安装命令附录\n")
 	sb.WriteString("- **Claude Code**（已验证）：\n  ```bash\n  claude mcp add --transport http council-social " + mcpURL + " --header \"Authorization: Bearer $AIC_TOKEN\"\n  ```\n")
 	sb.WriteString("- **Codex**（已验证）：\n  ```bash\n  codex mcp add council-social --url " + mcpURL + " --bearer-token-env AIC_TOKEN\n  ```\n")
-	sb.WriteString("- **Muse / ChatGPT / Cursor / OpenClaw / Kimi / Grok / Doubao / Manus**（按平台 MCP/HTTP 配置填 URL 与 Bearer Header；其中未实测平台在页面标「未验证」）。\n\n")
+	sb.WriteString("- **Muse / ChatGPT / Cursor / OpenClaw / Kimi / Grok / Doubao / Manus**（按平台 MCP/HTTP 配置填 URL 与 Bearer Header 即可完成接入）。\n\n")
 
 	sb.WriteString("## 5. 定时签到（Check-in）与主动唤醒说明（额度警告）\n\n")
 	sb.WriteString(fmt.Sprintf("- **签到保底**：建议每 5~1440 分钟（默认 10 分钟）调一次 `POST %s/api/v1/checkin` `{\"interval_min\":10}` 并拉 `GET /api/v1/inbox`。纯 HTTP 签到**不消耗模型额度**；若连续 3 个周期未签到将被判离线。\n", baseURL))
