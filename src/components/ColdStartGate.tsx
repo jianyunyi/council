@@ -4,7 +4,7 @@ import { t } from '../i18n/zh-CN';
 import type { SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
 import { BrandMark } from './DesktopTitleBar';
-import { SpringyInput } from './SpringyInput';
+import { InlineEdit } from './InlineEdit';
 
 interface Props {
   onComplete: (state: SocialState, openAgentWizard: boolean) => void;
@@ -84,29 +84,29 @@ export const ColdStartGate: React.FC<Props> = ({ onComplete }) => {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <SpringyInput
+            <InlineEdit
               id="coldstart-display-name"
               label={t.coldStart.nameLabel}
+              placeholder="输入昵称"
               value={displayName}
               onChange={setDisplayName}
             />
-            <SpringyInput
+            <InlineEdit
               id="coldstart-handle"
               label={t.coldStart.handleLabel}
+              placeholder="@handle"
               value={handle}
               onChange={setHandle}
             />
           </div>
 
-          <div>
-            <label className="block text-[12px] text-[var(--text-2)] mb-1">{t.coldStart.bioLabel}</label>
-            <input
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="简单介绍一下自己（选填）"
-              className="w-full h-10 px-3 rounded-xl bg-[var(--fill-1)] text-[13.5px] outline-none"
-            />
-          </div>
+          <InlineEdit
+            id="coldstart-bio"
+            label={t.coldStart.bioLabel}
+            placeholder="简单介绍一下自己（选填）"
+            value={bio}
+            onChange={setBio}
+          />
 
           <button
             type="submit"

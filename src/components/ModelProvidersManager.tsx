@@ -19,6 +19,9 @@ interface Props {
   providerHasKey: Record<string, boolean>;
   onStateChange: (next: SocialState) => void;
   onNotice?: (msg: string) => void;
+  compact?: boolean;
+  selectedProviderId?: string;
+  onUseProvider?: (provider: ModelProvider, modelId?: string) => void;
 }
 
 export const ModelProvidersManager: React.FC<Props> = ({
@@ -26,6 +29,9 @@ export const ModelProvidersManager: React.FC<Props> = ({
   providerHasKey,
   onStateChange,
   onNotice,
+  compact = false,
+  selectedProviderId = '',
+  onUseProvider,
 }) => {
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState('');
@@ -148,6 +154,20 @@ export const ModelProvidersManager: React.FC<Props> = ({
       });
       onStateChange(next);
       onNotice?.(`已保存模型提供商「${name.trim() || availableModels[0]}」`);
+      if (onUseProvider) {
+        const list = next.model_providers || [];
+        const matched =
+          (editingId ? list.find((item) => item.id === editingId) : undefined) ||
+          list.find(
+            (item) =>
+              item.base_url === baseUrl.trim() &&
+              item.name === (name.trim() || '自定义供应商')
+          ) ||
+          list[list.length - 1];
+        if (matched) {
+          onUseProvider(matched, availableModels[0] || matched.default_model);
+        }
+      }
       resetForm();
       setAdding(false);
     } catch (e: unknown) {
@@ -184,13 +204,19 @@ export const ModelProvidersManager: React.FC<Props> = ({
   };
 
   return (
-    <div className="rounded-[24px] bg-[var(--surface-2)] border border-[var(--line)] p-5 space-y-3.5">
+    <div
+      className={
+        compact
+          ? 'rounded-2xl bg-[var(--surface-2)] border border-[var(--line)] p-3.5 space-y-3'
+          : 'rounded-[24px] bg-[var(--surface-2)] border border-[var(--line)] p-5 space-y-3.5'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-[15px] font-bold flex items-center gap-1.5">
-            <Server size={15} className="text-[var(--muted)]" /> 自定义 API 模型提供商（导入链接 · 拉取模型）
+          <h3 className={`${compact ? 'text-[13px]' : 'text-[15px]'} font-bold flex items-center gap-1.5`}>
+            <Server size={compact ? 14 : 15} className="text-[var(--muted)]" /> 自定义 API 模型提供商（导入链接 · 拉取模型）
           </h3>
-          <p className="text-[12px] text-[var(--muted)] mt-0.5">
+          <p className={`${compact ? 'text-[11px]' : 'text-[12px]'} text-[var(--muted)] mt-0.5`}>
             兼容 OpenAI / OpenRouter / OneAPI / Anthropic / 本地 Ollama 或局域网网关，密钥仅存本机内存
           </p>
         </div>
@@ -415,10 +441,13 @@ export const ModelProvidersManager: React.FC<Props> = ({
         <div className="space-y-2.5">
           {providers.map((p) => {
             const busy = cardBusyId === p.id;
+            const isSelected = Boolean(onUseProvider && selectedProviderId === p.id);
             return (
               <div
                 key={p.id}
-                className="p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--line)] space-y-2"
+                className={`p-3.5 rounded-2xl bg-[var(--surface)] border space-y-2 transition-colors ${
+                  isSelected ? 'border-[var(--text)] ring-1 ring-[var(--text)]/20' : 'border-[var(--line)]'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
@@ -436,7 +465,21 @@ export const ModelProvidersManager: React.FC<Props> = ({
                     </div>
                     <div className="text-[11.5px] font-mono text-[var(--muted)] truncate mt-0.5">{p.base_url}</div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onUseProvider && (
+                      <button
+                        type="button"
+                        onClick={() => onUseProvider(p)}
+                        className={`press-scale h-7 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                            : 'bg-[var(--green-soft)] text-[var(--green)] hover:opacity-85'
+                        }`}
+                      >
+                        {isSelected ? <Check size={11} /> : null}
+                        {isSelected ? '已选用' : '选用此提供商'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -466,19 +509,36 @@ export const ModelProvidersManager: React.FC<Props> = ({
 
                 {p.available_models?.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    {p.available_models.slice(0, 10).map((m) => (
-                      <span
-                        key={m}
-                        className={`px-2 py-0.5 rounded-lg text-[11px] font-mono inline-flex items-center gap-1 ${
-                          m === p.default_model
-                            ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
-                            : 'bg-[var(--fill-1)] text-[var(--text-2)]'
-                        }`}
-                      >
-                        {m === p.default_model && <Check size={10} />}
-                        {m}
-                      </span>
-                    ))}
+                    {p.available_models.slice(0, 10).map((m) =>
+                      onUseProvider ? (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onUseProvider(p, m)}
+                          title={`选用 ${p.name} · ${m}`}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-mono inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                            m === p.default_model
+                              ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                              : 'bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[var(--text-2)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {m === p.default_model && <Check size={10} />}
+                          {m}
+                        </button>
+                      ) : (
+                        <span
+                          key={m}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-mono inline-flex items-center gap-1 ${
+                            m === p.default_model
+                              ? 'bg-[var(--inverse)] text-[var(--on-inverse)]'
+                              : 'bg-[var(--fill-1)] text-[var(--text-2)]'
+                          }`}
+                        >
+                          {m === p.default_model && <Check size={10} />}
+                          {m}
+                        </span>
+                      )
+                    )}
                     {p.available_models.length > 10 && (
                       <span className="text-[11px] text-[var(--muted)] px-1">
                         +{p.available_models.length - 10} 更多

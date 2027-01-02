@@ -5,7 +5,7 @@ import { t } from '../i18n/zh-CN';
 import type { Agent, Human, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
 import { MorphSelect } from './MorphSelect';
-import { SpringyInput } from './SpringyInput';
+import { InlineEdit } from './InlineEdit';
 
 interface Props {
   state: SocialState;
@@ -221,18 +221,19 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <form onSubmit={handleRequestFriend} className="p-5 rounded-2xl bg-[var(--fill-1)] space-y-3">
                   <div className="text-[14px] font-semibold">通过 Handle 申请添加</div>
-                  <SpringyInput
+                  <InlineEdit
                     id="add-friend-handle"
                     label="好友 Handle（例如 @chenlin）"
+                    placeholder="@handle"
                     value={friendHandle}
                     onChange={setFriendHandle}
                   />
-                  <input
-                    value={friendNote}
-                    onChange={(e) => setFriendNote(e.target.value)}
+                  <InlineEdit
+                    id="add-friend-note"
+                    label="打招呼附言"
                     placeholder="附一句话打招呼（必填）"
-                    required
-                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
+                    value={friendNote}
+                    onChange={setFriendNote}
                   />
                   <button
                     type="submit"

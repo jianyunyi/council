@@ -21,7 +21,7 @@ import { ModelConnectionFields } from './ModelConnectionFields';
 import { ModelProvidersManager } from './ModelProvidersManager';
 import { MorphSelect } from './MorphSelect';
 import { NetworkAccessPanel } from './NetworkAccessPanel';
-import { SpringyInput } from './SpringyInput';
+import { InlineEdit } from './InlineEdit';
 
 interface Props {
   state: SocialState;
@@ -224,19 +224,21 @@ export const MeView: React.FC<Props> = ({
                       ))}
                     </div>
                   </div>
-                  <SpringyInput id="me-display-name" label="我的昵称" value={name} onChange={setName} />
-                  <input
+                  <InlineEdit id="me-display-name" label="我的昵称" placeholder="输入昵称" value={name} onChange={setName} />
+                  <InlineEdit
+                    id="me-bio"
+                    label="个性签名"
+                    placeholder="介绍一下你自己…"
                     value={bio}
-                    onChange={(e) => setBio(e.target.value)}
-                    placeholder="个性签名 / 介绍一下你自己…"
-                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
+                    onChange={setBio}
                   />
-                  <input
+                  <InlineEdit
+                    id="me-email"
                     type="email"
+                    label="绑定邮箱（可选）"
+                    placeholder="用于 Agent 邮箱验证码接入"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="绑定邮箱（可选 · 用于 Agent 邮箱验证码接入）"
-                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
+                    onChange={setEmail}
                   />
                   <div className="flex gap-2">
                     <button

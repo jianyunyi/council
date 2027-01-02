@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Link2, Lock, PlugZap, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../api';
 import { API_PROVIDER_PRESETS, parseProviderImportInput } from '../data/modelProviders';
@@ -66,6 +66,19 @@ export const ModelConnectionFields: React.FC<Props> = ({
     () => providers.find((p) => p.id === selectedProviderId),
     [providers, selectedProviderId]
   );
+
+  useEffect(() => {
+    if (selectedProviderId) {
+      setSelectedPresetId('custom');
+      return;
+    }
+    const matched = API_PROVIDER_PRESETS.find(
+      (p) => p.baseUrl && endpointUrl.trim().toLowerCase().startsWith(p.baseUrl.toLowerCase())
+    );
+    if (matched) {
+      setSelectedPresetId(matched.id);
+    }
+  }, [selectedProviderId, endpointUrl]);
 
   const modelChoices = useMemo(() => {
     const pool = [
@@ -291,6 +304,39 @@ export const ModelConnectionFields: React.FC<Props> = ({
                 );
               })}
             </div>
+            {(providers.length > 0 || API_PROVIDER_PRESETS.length > 0) && (
+              <div className="mt-2">
+                <MorphSelect
+                  value={selectedProviderId ? `prov:${selectedProviderId}` : `preset:${selectedPresetId}`}
+                  onChange={(val) => {
+                    if (val.startsWith('prov:')) {
+                      const prov = providers.find((p) => p.id === val.slice(5));
+                      if (prov) handleSelectSavedProvider(prov);
+                    } else if (val.startsWith('preset:')) {
+                      handleSelectPreset(val.slice(7));
+                    }
+                  }}
+                  size="sm"
+                  searchable
+                  ariaLabel="选择已保存或预设模型提供商"
+                  className="w-full"
+                  options={[
+                    ...providers.map((prov) => ({
+                      value: `prov:${prov.id}`,
+                      label: `★ ${prov.name}`,
+                      description: prov.base_url,
+                      badge: providerHasKey[prov.id] ? '已存密钥' : prov.dialect || 'openai',
+                    })),
+                    ...API_PROVIDER_PRESETS.map((preset) => ({
+                      value: `preset:${preset.id}`,
+                      label: preset.label,
+                      description: preset.baseUrl || preset.hint,
+                      badge: preset.requiresKey ? '预设 API' : '本机免密',
+                    })),
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

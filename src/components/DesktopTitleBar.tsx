@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Minus, Square, Copy, X } from 'lucide-react';
+import { LdLetterJump } from './LdLetterJump';
 
 interface TauriInternalsWindow {
   __TAURI_INTERNALS__?: {
@@ -63,9 +64,8 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
     };
   }, [desktop]);
 
-  if (!desktop) return null;
-
   const handleToggleMaximize = async () => {
+    if (!desktop) return;
     try {
       const next = await tauriInvoke<boolean>('window_toggle_maximize');
       if (typeof next === 'boolean') setMaximized(next);
@@ -76,54 +76,54 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
 
   return (
     <header
-      className="h-[38px] shrink-0 flex items-center justify-between bg-[var(--stage)] text-[var(--text)] border-b border-[var(--line)] select-none z-50"
-      aria-label="窗口标题栏"
+      className="min-h-[48px] shrink-0 flex items-center justify-between bg-[var(--stage)] text-[var(--text)] border-b border-[var(--line)] select-none z-50 overflow-visible"
+      aria-label="应用标题栏"
     >
       <div
-        data-tauri-drag-region
-        onDoubleClick={handleToggleMaximize}
-        className="flex-1 h-full flex items-center gap-2 pl-3.5 pr-3 min-w-0 cursor-default"
+        {...(desktop ? { 'data-tauri-drag-region': true } : {})}
+        onDoubleClick={desktop ? handleToggleMaximize : undefined}
+        className="flex-1 min-h-[48px] flex items-center gap-2.5 pl-3.5 pr-3 min-w-0 cursor-default overflow-visible"
       >
-        <BrandMark size={19} className="pointer-events-none" />
-        <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text)] pointer-events-none truncate">
-          Council Social
-        </span>
+        <BrandMark size={22} className="pointer-events-none shrink-0" />
+        <LdLetterJump text="Council Social" size={12} speed={1} mainColor="#ffd60a" secondaryColor="#ff2d55" compact className="pointer-events-none" />
         {subtitle && (
-          <span className="text-[11px] text-[var(--muted)] pointer-events-none truncate hidden sm:inline">
+          <span className="text-[11px] text-[var(--muted)] pointer-events-none truncate hidden md:inline">
             · {subtitle}
           </span>
         )}
       </div>
 
-      <div className="flex items-center h-full shrink-0">
-        <button
-          type="button"
-          title="最小化"
-          aria-label="最小化"
-          onClick={() => void tauriInvoke('window_minimize')}
-          className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-2)] hover:text-[var(--text)] transition-colors cursor-pointer"
-        >
-          <Minus size={14} strokeWidth={1.9} />
-        </button>
-        <button
-          type="button"
-          title={maximized ? '向下还原' : '最大化'}
-          aria-label={maximized ? '还原' : '最大化'}
-          onClick={handleToggleMaximize}
-          className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-2)] hover:text-[var(--text)] transition-colors cursor-pointer"
-        >
-          {maximized ? <Copy size={12} strokeWidth={1.9} /> : <Square size={12} strokeWidth={1.9} />}
-        </button>
-        <button
-          type="button"
-          title="关闭"
-          aria-label="关闭"
-          onClick={() => void tauriInvoke('window_close')}
-          className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[#e81123] hover:text-white transition-colors cursor-pointer"
-        >
-          <X size={14} strokeWidth={1.9} />
-        </button>
-      </div>
+      {desktop && (
+        <div className="flex items-center h-[48px] shrink-0">
+          <button
+            type="button"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => void tauriInvoke('window_minimize')}
+            className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-2)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            <Minus size={14} strokeWidth={1.9} />
+          </button>
+          <button
+            type="button"
+            title={maximized ? '向下还原' : '最大化'}
+            aria-label={maximized ? '还原' : '最大化'}
+            onClick={handleToggleMaximize}
+            className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[var(--fill-2)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            {maximized ? <Copy size={12} strokeWidth={1.9} /> : <Square size={12} strokeWidth={1.9} />}
+          </button>
+          <button
+            type="button"
+            title="关闭"
+            aria-label="关闭"
+            onClick={() => void tauriInvoke('window_close')}
+            className="w-[44px] h-full grid place-items-center text-[var(--muted)] hover:bg-[#e81123] hover:text-white transition-colors cursor-pointer"
+          >
+            <X size={14} strokeWidth={1.9} />
+          </button>
+        </div>
+      )}
     </header>
   );
 };

@@ -4,6 +4,7 @@ import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { Agent, Human, Moment, SocialState } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { InlineEdit } from './InlineEdit';
 import { MorphSelect } from './MorphSelect';
 
 interface Props {
@@ -212,14 +213,13 @@ export const MomentsView: React.FC<Props> = ({ state, onStateChange }) => {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-[12.5px] font-semibold mb-1.5">个性签名（展示在封面底部）</label>
-                  <input
-                    value={sigText}
-                    onChange={(e) => setSigText(e.target.value)}
-                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[13px] outline-none"
-                  />
-                </div>
+                <InlineEdit
+                  id="moments-signature"
+                  label="个性签名（展示在封面底部）"
+                  placeholder="写一句话介绍生活切片…"
+                  value={sigText}
+                  onChange={setSigText}
+                />
 
                 <label className="flex items-center justify-between text-[13px] cursor-pointer">
                   <span>允许我的 Agent 参与动态评论（需经过审批或 auto 授权）</span>

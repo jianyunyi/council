@@ -1,5 +1,6 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { isAppReducedMotion } from '../utils/motion';
 
@@ -61,6 +62,7 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const highlightLayoutId = useId();
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value) || null,
@@ -204,99 +206,146 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
   const reduced = isAppReducedMotion();
 
   const menuNode =
-    open && typeof document !== 'undefined'
+    typeof document !== 'undefined'
       ? createPortal(
-          <div
-            ref={menuRef}
-            role="listbox"
-            aria-label={ariaLabel}
-            onKeyDown={handleMenuKeyDown}
-            style={{
-              position: 'fixed',
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-              width: `${coords.width}px`,
-              maxHeight: coords.maxHeight,
-              translate: coords.openUp ? '0 -100%' : undefined,
-              visibility: coords.maxHeight > 0 ? undefined : 'hidden',
-              zIndex: 140,
-            }}
-            className={`${
-              reduced ? '' : 'animate-popover-in'
-            } flex flex-col overflow-hidden rounded-[15px] bg-[var(--surface)] border border-[var(--line)] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.28)] p-1.5 text-left`}
-          >
-            {showSearch && (
-              <div className="shrink-0 px-1.5 pb-1.5 mb-1 border-b border-[var(--line)]">
-                <div className="flex items-center gap-1.5 h-7 px-2 rounded-lg bg-[var(--fill-1)]">
-                  <Search className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      setActiveIndex(0);
-                    }}
-                    placeholder="筛选选项..."
-                    className="w-full min-w-0 bg-transparent text-[12px] text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
+          <AnimatePresence>
+            {open && (
+              <motion.div
+                ref={menuRef}
+                role="listbox"
+                aria-label={ariaLabel}
+                onKeyDown={handleMenuKeyDown}
+                initial={
+                  reduced
+                    ? { opacity: 1 }
+                    : {
+                        opacity: 0,
+                        scale: 0.94,
+                        y: coords.openUp ? 8 : -8,
+                      }
+                }
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={
+                  reduced
+                    ? { opacity: 0 }
+                    : {
+                        opacity: 0,
+                        scale: 0.96,
+                        y: coords.openUp ? 6 : -6,
+                      }
+                }
+                transition={
+                  reduced
+                    ? { duration: 0.08 }
+                    : { type: 'spring', stiffness: 360, damping: 24, mass: 0.85 }
+                }
+                style={{
+                  position: 'fixed',
+                  left: `${coords.left}px`,
+                  top: `${coords.top}px`,
+                  width: `${coords.width}px`,
+                  maxHeight: coords.maxHeight,
+                  translate: coords.openUp ? '0 -100%' : undefined,
+                  transformOrigin: coords.openUp ? 'bottom center' : 'top center',
+                  visibility: coords.maxHeight > 0 ? undefined : 'hidden',
+                  zIndex: 140,
+                }}
+                className="flex flex-col overflow-hidden rounded-[15px] bg-[var(--surface)] border border-[var(--line)] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.28)] p-1.5 text-left"
+              >
+                {showSearch && (
+                  <div className="shrink-0 px-1.5 pb-1.5 mb-1 border-b border-[var(--line)]">
+                    <div className="flex items-center gap-1.5 h-7 px-2 rounded-lg bg-[var(--fill-1)]">
+                      <Search className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={query}
+                        onChange={(e) => {
+                          setQuery(e.target.value);
+                          setActiveIndex(0);
+                        }}
+                        placeholder="筛选选项..."
+                        className="w-full min-w-0 bg-transparent text-[12px] text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
 
-            <div ref={listRef} className="min-h-0 max-h-[240px] overflow-y-auto no-scrollbar space-y-0.5">
-              {filteredOptions.length === 0 ? (
-                <div className="px-3 py-4 text-center text-[12px] text-[var(--muted)]">没有匹配的选项</div>
-              ) : (
-                filteredOptions.map((opt, idx) => {
-                  const isSelected = opt.value === value;
-                  const isHighlighted = idx === activeIndex;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                        triggerRef.current?.focus();
-                      }}
-                      className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-[10px] text-left cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-[var(--fill-2)] text-[var(--text)] font-semibold'
-                          : isHighlighted
-                          ? 'bg-[var(--fill-1)] text-[var(--text)]'
-                          : 'text-[var(--text-2)] hover:text-[var(--text)] hover:bg-[var(--fill-1)]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        {opt.icon && <span className="shrink-0">{opt.icon}</span>}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[12px] truncate">{opt.label}</div>
-                          {opt.description && (
-                            <div className="text-[10.5px] font-mono text-[var(--muted)] truncate mt-0.5">
-                              {opt.description}
-                            </div>
+                <div ref={listRef} className="min-h-0 max-h-[240px] overflow-y-auto no-scrollbar space-y-0.5">
+                  {filteredOptions.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[12px] text-[var(--muted)]">没有匹配的选项</div>
+                  ) : (
+                    filteredOptions.map((opt, idx) => {
+                      const isSelected = opt.value === value;
+                      const isHighlighted = idx === activeIndex;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          onClick={() => {
+                            onChange(opt.value);
+                            setOpen(false);
+                            triggerRef.current?.focus();
+                          }}
+                          className={`relative w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-[10px] text-left cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'text-[var(--text)] font-semibold'
+                              : isHighlighted
+                              ? 'text-[var(--text)]'
+                              : 'text-[var(--text-2)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {isHighlighted && (
+                            <motion.span
+                              layoutId={reduced ? undefined : `morph-hl-${highlightLayoutId}`}
+                              transition={
+                                reduced
+                                  ? { duration: 0 }
+                                  : { type: 'spring', stiffness: 520, damping: 34 }
+                              }
+                              aria-hidden="true"
+                              className={`absolute inset-0 rounded-[10px] pointer-events-none ${
+                                isSelected ? 'bg-[var(--fill-2)]' : 'bg-[var(--fill-1)]'
+                              }`}
+                            />
                           )}
-                        </div>
-                      </div>
+                          {!isHighlighted && isSelected && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-0 rounded-[10px] bg-[var(--fill-2)] pointer-events-none"
+                            />
+                          )}
+                          <div className="relative z-10 flex items-center gap-2 min-w-0 flex-1">
+                            {opt.icon && <span className="shrink-0">{opt.icon}</span>}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12px] truncate">{opt.label}</div>
+                              {opt.description && (
+                                <div className="text-[10.5px] font-mono text-[var(--muted)] truncate mt-0.5">
+                                  {opt.description}
+                                </div>
+                              )}
+                            </div>
+                          </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {opt.badge && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--fill-2)] text-[var(--muted)]">
-                            {opt.badge}
-                          </span>
-                        )}
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[var(--green)]" />}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>,
+                          <div className="relative z-10 flex items-center gap-1.5 shrink-0">
+                            {opt.badge && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--fill-2)] text-[var(--muted)]">
+                                {opt.badge}
+                              </span>
+                            )}
+                            {isSelected && <Check className="w-3.5 h-3.5 text-[var(--green)]" />}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body
         )
       : null;
@@ -323,11 +372,13 @@ export const MorphSelect: React.FC<MorphSelectProps> = ({
           ) : null}
           <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
         </span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-[var(--muted)] shrink-0 transition-transform duration-200 ${
-            open ? 'rotate-180 text-[var(--text)]' : ''
-          }`}
-        />
+        <motion.span
+          animate={{ rotate: open ? 180 : 0 }}
+          transition={reduced ? { duration: 0.1 } : { type: 'spring', stiffness: 420, damping: 24 }}
+          className="shrink-0 flex items-center"
+        >
+          <ChevronDown className={`w-3.5 h-3.5 ${open ? 'text-[var(--text)]' : 'text-[var(--muted)]'}`} />
+        </motion.span>
       </button>
       {menuNode}
     </>

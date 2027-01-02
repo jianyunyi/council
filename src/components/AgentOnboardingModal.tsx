@@ -5,27 +5,32 @@ import {
   Copy,
   ExternalLink,
   KeyRound,
+  Link2,
   RefreshCw,
+  Server,
   ShieldAlert,
   Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
 import { api, openExternalPlatformUrl, rememberLocalKey } from '../api';
+import { API_PROVIDER_PRESETS } from '../data/modelProviders';
 import type {
   ApprovalMode,
   CreatedPairingInfo,
   CreatedTokenInfo,
   EngineCapabilitySpec,
+  ModelProvider,
   PermissionLevel,
   PlatformSpec,
   SocialState,
 } from '../types';
 import { AvatarOrb } from './AvatarOrb';
 import { ModelConnectionFields } from './ModelConnectionFields';
+import { ModelProvidersManager } from './ModelProvidersManager';
 import { MorphSelect } from './MorphSelect';
 import { NetworkAccessPanel } from './NetworkAccessPanel';
-import { SpringyInput } from './SpringyInput';
+import { InlineEdit } from './InlineEdit';
 
 interface Props {
   open: boolean;
@@ -86,6 +91,18 @@ const isNonPublicUrl = (raw?: string) => {
   }
 };
 
+const PLATFORM_TO_API_PRESET: Record<string, string> = {
+  deepseek: 'deepseek',
+  chatgpt: 'openai',
+  claude: 'anthropic',
+  gemini: 'gemini',
+  kimi: 'kimi',
+  qwen: 'qwen',
+  grok: 'grok',
+  doubao: 'custom',
+  openai_compatible: 'custom',
+};
+
 const PLATFORM_WEB_LAUNCHERS: Record<string, { label: string; url: string }> = {
   muse: { label: '打开 Muse', url: 'https://muse.ai' },
   chatgpt: { label: '打开 ChatGPT', url: 'https://chatgpt.com' },
@@ -101,6 +118,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   onConnected,
 }) => {
   const [mode, setMode] = useState<'self' | 'daemon'>('self');
+  const [daemonChannel, setDaemonChannel] = useState<'api' | 'cli'>('api');
 
   // Mode A: Self-connect (MCP direct token for Muse/ChatGPT/Claude OR one-time pairing code for CLI/HTTP agents)
   const [selectedPlatform, setSelectedPlatform] = useState<string>('muse');
@@ -131,28 +149,61 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   const [tagsRaw, setTagsRaw] = useState('行程拆解, 决策辅助');
   const [perm, setPerm] = useState<PermissionLevel>('talk_only');
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('important');
-  const [endpointUrl, setEndpointUrl] = useState('');
+  const [endpointUrl, setEndpointUrl] = useState('https://api.deepseek.com/v1');
   const [localSecret, setLocalSecret] = useState('');
   const [selectedProviderId, setSelectedProviderId] = useState('');
   const [dailyLimit, setDailyLimit] = useState(50000);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const pickUniqueIdentity = (baseName: string, baseSlug: string) => {
+    const existing = state.my_agents || [];
+    const hasName = (n: string) =>
+      existing.some((a) => a.display_name.trim().toLowerCase() === n.trim().toLowerCase());
+    const hasHandle = (h: string) =>
+      existing.some((a) => a.handle.trim().toLowerCase() === h.trim().toLowerCase());
+
+    let nextName = baseName;
+    let idx = 2;
+    while (hasName(nextName)) {
+      nextName = `${baseName} ${idx}`;
+      idx += 1;
+    }
+
+    const rawHandle = `@${baseSlug.replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'bot'}`;
+    let nextHandle = rawHandle;
+    let hIdx = 2;
+    while (hasHandle(nextHandle)) {
+      nextHandle = `${rawHandle}_${hIdx}`;
+      hIdx += 1;
+    }
+    return { nextName, nextHandle };
+  };
+
   useEffect(() => {
     if (!open) return;
     setError('');
     setStep(1);
+    setDaemonChannel('api');
     setLoadingDetect(true);
+    const savedProviders = state.model_providers || [];
+    if (savedProviders.length > 0 && !selectedProviderId) {
+      const firstProv = savedProviders[0];
+      setSelectedEngine('openai-compatible');
+      setSelectedProviderId(firstProv.id);
+      setEndpointUrl(firstProv.base_url);
+      setModelLabel(firstProv.default_model || firstProv.available_models?.[0] || 'deepseek-chat');
+      setPerm('talk_only');
+    } else if (!endpointUrl.trim()) {
+      setSelectedEngine('openai-compatible');
+      setEndpointUrl('https://api.deepseek.com/v1');
+      setModelLabel('deepseek-chat');
+      setPerm('talk_only');
+    }
     api
       .detectEngines()
       .then((res) => {
         setEngines(res.engines || []);
-        const firstDetected = res.engines.find((e) => e.detected && e.id !== 'openai-compatible') || res.engines[0];
-        if (firstDetected) {
-          setSelectedEngine(firstDetected.id);
-          setPerm('talk_only');
-          setModelLabel(firstDetected.default_model || firstDetected.label);
-        }
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoadingDetect(false));
@@ -311,10 +362,72 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     }
   };
 
+  const switchToApiConnect = (platformId?: string) => {
+    setError('');
+    setMode('daemon');
+    setDaemonChannel('api');
+    setSelectedEngine('openai-compatible');
+    setPerm('talk_only');
+
+    const presetKey = platformId ? PLATFORM_TO_API_PRESET[platformId] || 'custom' : 'deepseek';
+    const preset = API_PROVIDER_PRESETS.find((p) => p.id === presetKey);
+    const matchingSaved = (state.model_providers || []).find(
+      (p) =>
+        (preset?.baseUrl && p.base_url.toLowerCase().includes(preset.baseUrl.replace(/^https?:\/\//, '').split('/')[0])) ||
+        (platformId && p.name.toLowerCase().includes(platformId))
+    );
+
+    if (matchingSaved) {
+      setSelectedProviderId(matchingSaved.id);
+      setEndpointUrl(matchingSaved.base_url);
+      setModelLabel(matchingSaved.default_model || matchingSaved.available_models?.[0] || 'deepseek-chat');
+      const { nextName, nextHandle } = pickUniqueIdentity(`${matchingSaved.name} 搭子`, `bot_${matchingSaved.name.slice(0, 8).toLowerCase()}`);
+      setDisplayName(nextName);
+      setHandle(nextHandle);
+    } else if (preset && preset.baseUrl) {
+      setSelectedProviderId('');
+      setEndpointUrl(preset.baseUrl);
+      setModelLabel(preset.defaultModel);
+      const { nextName, nextHandle } = pickUniqueIdentity(`${preset.shortLabel} 搭子`, `bot_${preset.id}`);
+      setDisplayName(nextName);
+      setHandle(nextHandle);
+    } else {
+      setSelectedProviderId('');
+      const firstSaved = (state.model_providers || [])[0];
+      if (firstSaved) {
+        setSelectedProviderId(firstSaved.id);
+        setEndpointUrl(firstSaved.base_url);
+        setModelLabel(firstSaved.default_model || firstSaved.available_models?.[0] || 'deepseek-chat');
+      }
+    }
+  };
+
+  const handleUseSavedProvider = (provider: ModelProvider, modelId?: string) => {
+    setSelectedEngine('openai-compatible');
+    setPerm('talk_only');
+    setSelectedProviderId(provider.id);
+    setEndpointUrl(provider.base_url);
+    const chosenModel = (modelId || provider.default_model || provider.available_models?.[0] || '').trim();
+    if (chosenModel) setModelLabel(chosenModel);
+    const { nextName, nextHandle } = pickUniqueIdentity(
+      `${provider.name} 搭子`,
+      `bot_${provider.name.toLowerCase()}`
+    );
+    if (!displayName.trim() || displayName === '规划小助' || displayName.endsWith(' 搭子')) {
+      setDisplayName(nextName);
+    }
+    if (!handle.trim() || handle === '@bot_plan' || handle.startsWith('@bot_')) {
+      setHandle(nextHandle);
+    }
+    setError('');
+  };
+
   const handleFinishDaemon = async () => {
     setError('');
     setSubmitting(true);
     try {
+        const submitEngine = daemonChannel === 'api' ? 'openai-compatible' : selectedEngine;
+        const submitPerm: PermissionLevel = daemonChannel === 'api' ? 'talk_only' : perm;
         const parsedDailyLimit =
           Number.isFinite(dailyLimit) && dailyLimit >= 0 ? Math.floor(dailyLimit) : 50000;
         const nextState = await api.connectAgent({
@@ -322,13 +435,13 @@ export const AgentOnboardingModal: React.FC<Props> = ({
         handle: handle.trim().startsWith('@') ? handle.trim() : `@${handle.trim()}`,
         display_name: displayName.trim(),
         avatar,
-        engine: selectedEngine,
-        model_label: modelLabel.trim() || selectedEngine,
+        engine: submitEngine,
+        model_label: modelLabel.trim() || submitEngine,
         capability_tags: tagsRaw
           .split(/[,，]/)
           .map((s) => s.trim())
           .filter(Boolean),
-        permission_level: perm,
+        permission_level: submitPerm,
         approval_mode: approvalMode,
         endpoint_url: endpointUrl.trim(),
         local_secret: localSecret.trim(),
@@ -355,7 +468,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
           <div>
             <h2 className="text-[19px] font-bold tracking-tight">接入你的 Agent</h2>
             <p className="text-[12.5px] text-[var(--text-2)] mt-1">
-              服务器零引擎密钥：主推粘贴配对码让 Agent 自连接；本机工具能力也可切换本地连接器。
+              云端 AI（Muse / ChatGPT / Claude 等）使用 MCP 与配对码自连接；其他模型支持直接导入 API 地址、Key 与自定义模型提供商。
             </p>
           </div>
           <button
@@ -367,7 +480,7 @@ export const AgentOnboardingModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Mode Switcher: Mode A (Default self-connect, zero keys) vs Mode B (Local Daemon / API fallback) */}
+        {/* Mode Switcher: Mode A (Cloud MCP / Pairing) vs Mode B (API URL+Key / Custom Providers / Local CLI) */}
         <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[var(--fill-1)]">
           <button
             type="button"
@@ -378,18 +491,24 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                 : 'text-[var(--muted)] hover:text-[var(--text)]'
             }`}
           >
-            <Sparkles size={14} /> 配对码接入（推荐 · 无需密钥）
+            <Sparkles size={14} /> 云端 AI · MCP / 配对码（无需密钥）
           </button>
           <button
             type="button"
-            onClick={() => setMode('daemon')}
+            onClick={() => {
+              setMode('daemon');
+              if (daemonChannel === 'api') {
+                setSelectedEngine('openai-compatible');
+                setPerm('talk_only');
+              }
+            }}
             className={`press-scale py-2 px-3 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               mode === 'daemon'
                 ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
                 : 'text-[var(--muted)] hover:text-[var(--text)]'
             }`}
           >
-            <Terminal size={14} /> 本机引擎 / 模型 API 直连
+            <Link2 size={14} /> API 地址 + Key / 自定义模型提供商
           </button>
         </div>
 
@@ -427,6 +546,10 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       key={p.id}
                       type="button"
                       onClick={() => {
+                        if (p.id === 'openai_compatible') {
+                          switchToApiConnect(p.id);
+                          return;
+                        }
                         setSelectedPlatform(p.id);
                         setSelfFlow(MCP_FIRST_PLATFORMS.has(p.id) ? 'mcp_token' : 'pairing_code');
                         setSelfAgentName('');
@@ -462,9 +585,20 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                   <span>
                     <strong>{activePlatformSpec.label}</strong> · {activePlatformSpec.status_badge}
                   </span>
-                  {activePlatformSpec.mcp_install_cmd && (
-                    <code className="text-[10.5px] font-mono text-[var(--muted)]">{activePlatformSpec.mcp_install_cmd}</code>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {PLATFORM_TO_API_PRESET[activePlatformSpec.id] && (
+                      <button
+                        type="button"
+                        onClick={() => switchToApiConnect(activePlatformSpec.id)}
+                        className="press-scale px-2.5 py-1 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Link2 size={11} /> 改用 API 地址 + Key 直连（导入链接 · 拉取模型）
+                      </button>
+                    )}
+                    {activePlatformSpec.mcp_install_cmd && (
+                      <code className="text-[10.5px] font-mono text-[var(--muted)]">{activePlatformSpec.mcp_install_cmd}</code>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -589,15 +723,17 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="text-[11.5px] font-medium text-[var(--text-2)] shrink-0">搭子名称（唯一）：</label>
-                          <input
-                            value={selfAgentName}
-                            onChange={(e) => {
-                              setSelfAgentName(e.target.value);
-                              setRebindAgentId('');
-                            }}
-                            placeholder={defaultName}
-                            className="flex-1 min-w-[180px] h-8 px-3 rounded-lg bg-[var(--fill-1)] text-[12.5px] outline-none"
-                          />
+                          <div className="flex-1 min-w-[200px]">
+                            <InlineEdit
+                              id="self-agent-name"
+                              value={selfAgentName}
+                              placeholder={defaultName}
+                              onChange={(val) => {
+                                setSelfAgentName(val);
+                                setRebindAgentId('');
+                              }}
+                            />
+                          </div>
                         </div>
                         {dupAgent && rebindAgentId !== dupAgent.id && !tokenInfo && (
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--amber)]">
@@ -875,30 +1011,80 @@ export const AgentOnboardingModal: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          /* Mode B: Local Daemon / OpenAI-compatible fallback (§2.2 & §7.2) */
+          /* Mode B: Direct API URL+Key & Custom Model Providers OR Local CLI Engine */
           <div className="space-y-4">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className={`px-3 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer ${
-                  step === 1 ? 'bg-[var(--inverse)] text-[var(--on-inverse)]' : 'bg-[var(--fill-1)] text-[var(--text-2)]'
-                }`}
-              >
-                1. 探测本机引擎
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(2)}
-                className={`px-3 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer ${
-                  step === 2 ? 'bg-[var(--inverse)] text-[var(--on-inverse)]' : 'bg-[var(--fill-1)] text-[var(--text-2)]'
-                }`}
-              >
-                2. 身份、模型与权限
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex p-1 rounded-xl bg-[var(--fill-1)] gap-1 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDaemonChannel('api');
+                    setSelectedEngine('openai-compatible');
+                    setPerm('talk_only');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    daemonChannel === 'api'
+                      ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
+                      : 'text-[var(--muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Server size={13} /> API 地址与 Key 直连（自定义提供商）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDaemonChannel('cli');
+                    const firstCli = engines.find((e) => e.id !== 'openai-compatible');
+                    if (firstCli && selectedEngine === 'openai-compatible') {
+                      handleEngineSelect(firstCli.id);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    daemonChannel === 'cli'
+                      ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
+                      : 'text-[var(--muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Terminal size={13} /> 本机 CLI / ACP 引擎探测
+                </button>
+              </div>
+
+              {daemonChannel === 'cli' && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStep(1)}
+                    className={`px-3 py-1 rounded-full text-[11.5px] font-semibold cursor-pointer ${
+                      step === 1 ? 'bg-[var(--inverse)] text-[var(--on-inverse)]' : 'bg-[var(--fill-1)] text-[var(--text-2)]'
+                    }`}
+                  >
+                    1. 探测本机引擎
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStep(2)}
+                    className={`px-3 py-1 rounded-full text-[11.5px] font-semibold cursor-pointer ${
+                      step === 2 ? 'bg-[var(--inverse)] text-[var(--on-inverse)]' : 'bg-[var(--fill-1)] text-[var(--text-2)]'
+                    }`}
+                  >
+                    2. 身份、模型与权限
+                  </button>
+                </div>
+              )}
             </div>
 
-            {step === 1 ? (
+            {daemonChannel === 'api' && (
+              <ModelProvidersManager
+                compact
+                providers={state.model_providers || []}
+                providerHasKey={state.provider_has_key || {}}
+                selectedProviderId={selectedProviderId}
+                onStateChange={onStateChange}
+                onUseProvider={handleUseSavedProvider}
+              />
+            )}
+
+            {daemonChannel === 'cli' && step === 1 ? (
               <div className="space-y-2">
                 {loadingDetect ? (
                   <div className="py-10 text-center text-[13px] text-[var(--muted)]">正在探测本机已登录的 Agent 引擎…</div>
@@ -976,22 +1162,15 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <SpringyInput id="agent-onboard-name" label="Agent 昵称" value={displayName} onChange={setDisplayName} />
-                  <SpringyInput id="agent-onboard-handle" label="唯一 Handle" value={handle} onChange={setHandle} />
-                  <div>
-                    <label className="block text-[12px] text-[var(--text-2)] mb-1">擅长职能标签（逗号分隔）</label>
-                    <input
-                      value={tagsRaw}
-                      onChange={(e) => setTagsRaw(e.target.value)}
-                      className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <InlineEdit id="agent-onboard-name" label="Agent 昵称" placeholder="输入 Agent 昵称" value={displayName} onChange={setDisplayName} />
+                  <InlineEdit id="agent-onboard-handle" label="唯一 Handle" placeholder="@bot_handle" value={handle} onChange={setHandle} />
+                  <InlineEdit id="agent-onboard-tags" label="擅长职能标签（逗号分隔）" placeholder="行程拆解, 决策辅助" value={tagsRaw} onChange={setTagsRaw} />
                 </div>
 
                 <ModelConnectionFields
-                  engine={selectedEngine}
-                  spec={activeSpec}
+                  engine={daemonChannel === 'api' ? 'openai-compatible' : selectedEngine}
+                  spec={daemonChannel === 'api' ? engines.find((e) => e.id === 'openai-compatible') : activeSpec}
                   endpointUrl={endpointUrl}
                   localSecret={localSecret}
                   modelLabel={modelLabel}
@@ -1010,9 +1189,13 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                   </div>
                   <div className="space-y-1.5">
                     {(Object.keys(PERM_LABELS) as PermissionLevel[]).map((lvl) => {
-                      const supported = activeSpec ? activeSpec.supported_permissions.includes(lvl) : lvl === 'talk_only';
-                      const disabledReason = activeSpec?.unsupported_permissions?.[lvl];
-                      const active = perm === lvl;
+                      const effSpec =
+                        daemonChannel === 'api'
+                          ? engines.find((e) => e.id === 'openai-compatible')
+                          : activeSpec;
+                      const supported = effSpec ? effSpec.supported_permissions.includes(lvl) : lvl === 'talk_only';
+                      const disabledReason = effSpec?.unsupported_permissions?.[lvl];
+                      const active = (daemonChannel === 'api' ? 'talk_only' : perm) === lvl;
                       return (
                         <button
                           key={lvl}
@@ -1098,13 +1281,19 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                 </div>
 
                 <div className="pt-2 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setStep(1)}
-                    className="press-scale h-9 px-4 rounded-full bg-[var(--fill-1)] text-[12.5px] font-medium cursor-pointer"
-                  >
-                    上一步
-                  </button>
+                  {daemonChannel === 'cli' ? (
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="press-scale h-9 px-4 rounded-full bg-[var(--fill-1)] text-[12.5px] font-medium cursor-pointer"
+                    >
+                      上一步
+                    </button>
+                  ) : (
+                    <span className="text-[11.5px] text-[var(--muted)]">
+                      纯 API 协议固定使用「只聊天」安全边界
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={submitting}

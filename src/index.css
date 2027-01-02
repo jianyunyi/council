@@ -251,6 +251,104 @@ html, body {
     animation: none !important;
     transition: none !important;
   }
+  .uvr10-ltr * {
+    animation: none !important;
+  }
+}
+
+/* AIMRAN Library — Letters jumping in a wave loader / brand lockup */
+.uvr10-ltr {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  font-size: var(--s, 16px);
+  color: var(--fg, var(--text));
+  -webkit-tap-highlight-color: transparent;
+  padding-top: 1.2em;
+  max-width: 100%;
+}
+
+.uvr10-ltr.uvr10-ltr-compact {
+  padding-top: 0.95em;
+  padding-bottom: 0.22em;
+}
+
+.uvr10-ltr .w {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.24em;
+  max-width: 100%;
+}
+
+.uvr10-ltr .w span {
+  display: grid;
+  place-items: center;
+  width: 1.4em;
+  height: 1.75em;
+  border: 0.16em solid var(--fg, var(--text));
+  border-radius: 0.38em;
+  font-weight: 900;
+  font-size: 1.15em;
+  line-height: 1;
+  text-transform: uppercase;
+  color: #000;
+  background: var(--c1, #ffd60a);
+  box-shadow: 0.14em 0.16em 0 var(--fg, var(--text));
+  --r: -10deg;
+  transform-origin: 50% 100%;
+  animation: uvr10-ltr calc(1.7s / var(--k, 1)) cubic-bezier(0.25, 0.1, 0.25, 1) infinite;
+  animation-delay: calc(var(--i, 0) * 0.09s / var(--k, 1));
+}
+
+.uvr10-ltr .w span.sp {
+  visibility: hidden;
+  width: 0.3em;
+  border-width: 0;
+  box-shadow: none;
+}
+
+.uvr10-ltr .w span:nth-child(4n+2) {
+  background: var(--c2, #ff2d55);
+  color: #fff;
+  --r: 9deg;
+}
+
+.uvr10-ltr .w span:nth-child(4n+3) {
+  background: #0a84ff;
+  color: #fff;
+  --r: -7deg;
+}
+
+.uvr10-ltr .w span:nth-child(4n+4) {
+  background: #30d158;
+  color: #000;
+  --r: 11deg;
+}
+
+@keyframes uvr10-ltr {
+  0%, 42%, 100% {
+    translate: 0 0;
+    scale: 1;
+    rotate: 0deg;
+  }
+  7% {
+    translate: 0 0;
+    scale: 1.18 0.76;
+    rotate: 0deg;
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  21% {
+    translate: 0 -1.15em;
+    scale: 0.94 1.08;
+    rotate: var(--r);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  33% {
+    translate: 0 0;
+    scale: 1.16 0.8;
+    rotate: 0deg;
+  }
+  38% {
+    scale: 0.97 1.04;
+  }
 }
 
 /* DesignBookmark Grainy Mesh Avatar Orbs (color strictly restrained to avatars & key status) */
