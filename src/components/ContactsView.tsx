@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { QrCode, Link2, UserPlus, Plus, Ban, Check, X } from 'lucide-react';
+import { QrCode, Link2, UserPlus, Plus, Ban, Check, X, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { t } from '../i18n/zh-CN';
 import type { Agent, Human, SocialState } from '../types';
@@ -23,6 +23,7 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
   const [targetGroupId, setTargetGroupId] = useState('');
   const [peerMyAgentId, setPeerMyAgentId] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [confirmDeleteAgentId, setConfirmDeleteAgentId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -332,17 +333,58 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = await api.openAgentDM(selectedAgent.id);
-                    onStateChange(next);
-                    if (next.active_conversation_id) onOpenConv(next.active_conversation_id);
-                  }}
-                  className="h-9 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[13px] font-semibold cursor-pointer"
-                >
-                  发起单聊
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await api.openAgentDM(selectedAgent.id);
+                      onStateChange(next);
+                      if (next.active_conversation_id) onOpenConv(next.active_conversation_id);
+                    }}
+                    className="h-9 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[13px] font-semibold cursor-pointer"
+                  >
+                    发起单聊
+                  </button>
+                  {selectedAgent.owner_human_id === curHuman?.id && (
+                    confirmDeleteAgentId === selectedAgent.id ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setError('');
+                            try {
+                              const next = await api.deleteAgent(selectedAgent.id);
+                              onStateChange(next);
+                              setConfirmDeleteAgentId(null);
+                              setSelectedId('');
+                              setNotice(`已删除「${selectedAgent.display_name}」`);
+                            } catch (err: unknown) {
+                              setError(err instanceof Error ? err.message : '删除失败');
+                            }
+                          }}
+                          className="h-9 px-3.5 rounded-full bg-[var(--red)] text-white text-[12.5px] font-semibold cursor-pointer"
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteAgentId(null)}
+                          className="h-9 px-3 rounded-full bg-[var(--surface)] text-[12.5px] cursor-pointer"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAgentId(selectedAgent.id)}
+                        className="h-9 px-3.5 rounded-full bg-[var(--red-soft)] text-[var(--red)] text-[12.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 size={13} /> 删除
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
 
               {/* Owner-only visibility of Permission & Budget (§3.3) */}

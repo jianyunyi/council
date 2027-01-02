@@ -300,6 +300,16 @@ func (s *Store) issueSelfConnectionLocked(owner *Human, displayName, platform, t
 		ag.Presence = PresenceOnline
 		ag.ConfirmStatus = ConfirmActive
 	} else {
+		for _, existing := range s.Agents {
+			if existing.OwnerHumanID == owner.ID && existing.ConfirmStatus != ConfirmReject &&
+				strings.EqualFold(strings.TrimSpace(existing.DisplayName), cleanName) {
+				return nil, nil, "", nil, &AccessError{
+					Code:    "duplicate_agent_name",
+					Message: fmt.Sprintf("你名下已存在名为「%s」的 AI 搭子，请更换名称、重绑该搭子或先删除旧搭子", cleanName),
+					Status:  400,
+				}
+			}
+		}
 		activeCount := 0
 		for _, existing := range s.Agents {
 			if existing.OwnerHumanID == owner.ID && existing.IsConfirmedActive() {

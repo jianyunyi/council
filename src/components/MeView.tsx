@@ -84,6 +84,8 @@ export const MeView: React.FC<Props> = ({
   const [draftProviderId, setDraftProviderId] = useState('');
   const [draftTags, setDraftTags] = useState('');
   const [savingConn, setSavingConn] = useState(false);
+  const [confirmDeleteAgentId, setConfirmDeleteAgentId] = useState<string | null>(null);
+  const [deletingAgentId, setDeletingAgentId] = useState<string | null>(null);
 
   useEffect(() => {
     api.detectEngines().then((r) => setEngines(r.engines || [])).catch(() => {});
@@ -410,6 +412,46 @@ export const MeView: React.FC<Props> = ({
                           >
                             {ag.paused ? '唤醒上班' : '让它休息'}
                           </button>
+                          {confirmDeleteAgentId === ag.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={deletingAgentId === ag.id}
+                                onClick={async () => {
+                                  setDeletingAgentId(ag.id);
+                                  try {
+                                    const next = await api.deleteAgent(ag.id);
+                                    onStateChange(next);
+                                    setConfirmDeleteAgentId(null);
+                                    setNotice(`已删除 AI 搭子「${ag.display_name}」`);
+                                  } catch (e: unknown) {
+                                    setNotice(e instanceof Error ? e.message : '删除失败');
+                                  } finally {
+                                    setDeletingAgentId(null);
+                                  }
+                                }}
+                                className="press-scale h-7 px-2.5 rounded-full bg-[var(--red)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingAgentId === ag.id ? '删除中…' : '确认删除'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAgentId(null)}
+                                className="h-7 px-2 rounded-full bg-[var(--fill-1)] text-[11px] cursor-pointer"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAgentId(ag.id)}
+                              title="删除该 AI 搭子"
+                              className="press-scale h-7 px-2.5 rounded-full bg-[var(--red-soft)] text-[var(--red)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 size={12} /> 删除
+                            </button>
+                          )}
                         </div>
                       </div>
 

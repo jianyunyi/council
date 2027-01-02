@@ -190,6 +190,8 @@ export const api = {
     has_secret_update?: boolean;
   }) =>
     req<SocialState>('/api/agents/configure-connection', { method: 'POST', body: JSON.stringify(body) }),
+  deleteAgent: (agent_id: string) =>
+    req<SocialState>('/api/agents/delete', { method: 'POST', body: JSON.stringify({ agent_id }) }),
   pauseAllAgents: (paused: boolean) =>
     req<SocialState>('/api/agents/pause-all', { method: 'POST', body: JSON.stringify({ paused }) }),
 

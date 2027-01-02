@@ -419,6 +419,24 @@ func (srv *Server) routes() http.Handler {
 		}
 		srv.handleState(w, r)
 	})
+	mux.HandleFunc("/api/agents/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OwnerHumanID string `json:"owner_human_id"`
+			AgentID      string `json:"agent_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.OwnerHumanID == "" {
+			body.OwnerHumanID = srv.store.CurrentHumanID
+		}
+		if err := srv.store.DeleteAgent(body.OwnerHumanID, body.AgentID, time.Now().UTC()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srv.handleState(w, r)
+	})
 	mux.HandleFunc("/api/agents/pause-all", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			OwnerHumanID string `json:"owner_human_id"`

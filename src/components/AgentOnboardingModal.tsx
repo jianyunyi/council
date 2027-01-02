@@ -105,6 +105,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   // Mode A: Self-connect (MCP direct token for Muse/ChatGPT/Claude OR one-time pairing code for CLI/HTTP agents)
   const [selectedPlatform, setSelectedPlatform] = useState<string>('muse');
   const [selfFlow, setSelfFlow] = useState<'mcp_token' | 'pairing_code'>('mcp_token');
+  const [selfAgentName, setSelfAgentName] = useState('');
+  const [rebindAgentId, setRebindAgentId] = useState('');
   const [pairingInfo, setPairingInfo] = useState<CreatedPairingInfo | null>(null);
   const [tokenInfo, setTokenInfo] = useState<CreatedTokenInfo | null>(null);
   const [generatingCode, setGeneratingCode] = useState(false);
@@ -227,19 +229,32 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     }
   };
 
-  const handleIssueDirectToken = async () => {
+  const handleIssueDirectToken = async (overrideTargetId?: string) => {
     setError('');
     setIssuingToken(true);
     try {
       const ok = await ensurePublicUrlIfNeeded();
       if (!ok) return null;
       const defaultName = `${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}`;
+      const chosenName = selfAgentName.trim() || defaultName;
+      const sameNameExisting = (state.my_agents || []).find(
+        (a) => a.display_name.trim().toLowerCase() === chosenName.toLowerCase()
+      );
+      const targetId = (overrideTargetId || rebindAgentId || tokenInfo?.agent_id || '').trim();
+      if (!targetId && sameNameExisting) {
+        setError(
+          `你名下已存在名为「${chosenName}」的搭子（${sameNameExisting.handle}），请改个名字或点击下方「更新该搭子密钥」避免重复创建`
+        );
+        return null;
+      }
       const next = await api.issueDirectToken({
         platform: selectedPlatform,
-        name: defaultName,
+        name: chosenName,
+        target_agent_id: targetId || undefined,
       });
       if (next.created_token) {
         setTokenInfo(next.created_token);
+        setRebindAgentId(next.created_token.agent_id);
       }
       onStateChange(next);
       return next.created_token ?? null;
@@ -414,6 +429,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                       onClick={() => {
                         setSelectedPlatform(p.id);
                         setSelfFlow(MCP_FIRST_PLATFORMS.has(p.id) ? 'mcp_token' : 'pairing_code');
+                        setSelfAgentName('');
+                        setRebindAgentId('');
                         setTokenInfo(null);
                         setOpenedPlatformTip('');
                       }}
@@ -561,6 +578,45 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                               : '生成 MCP 密钥与指令'}
                     </button>
                   </div>
+
+                  {(() => {
+                    const defaultName = `${ownerName}的 ${activePlatformSpec?.label || selectedPlatform}`;
+                    const desiredName = selfAgentName.trim() || defaultName;
+                    const dupAgent = (state.my_agents || []).find(
+                      (a) => a.display_name.trim().toLowerCase() === desiredName.toLowerCase()
+                    );
+                    return (
+                      <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="text-[11.5px] font-medium text-[var(--text-2)] shrink-0">搭子名称（唯一）：</label>
+                          <input
+                            value={selfAgentName}
+                            onChange={(e) => {
+                              setSelfAgentName(e.target.value);
+                              setRebindAgentId('');
+                            }}
+                            placeholder={defaultName}
+                            className="flex-1 min-w-[180px] h-8 px-3 rounded-lg bg-[var(--fill-1)] text-[12.5px] outline-none"
+                          />
+                        </div>
+                        {dupAgent && rebindAgentId !== dupAgent.id && !tokenInfo && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--amber)]">
+                            <span>已存在同名搭子「{dupAgent.display_name}」（{dupAgent.handle}），不可重复新建</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRebindAgentId(dupAgent.id);
+                                void handleIssueDirectToken(dupAgent.id);
+                              }}
+                              className="px-2.5 py-1 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] font-semibold cursor-pointer"
+                            >
+                              直接更新该搭子的密钥
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {tokenInfo && needsCloudPublicUrl && (isNonPublicUrl(tokenInfo.mcp_url) || isNonPublicUrl(tokenInfo.base_url)) && (
                     <div className="px-3.5 py-2.5 rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-[11.5px] flex flex-wrap items-center justify-between gap-2">

@@ -405,6 +405,10 @@ func (s *Store) ConnectAgent(
 		if strings.EqualFold(existing.Handle, handle) {
 			return nil, nil, errors.New("Agent handle 已被占用")
 		}
+		if existing.OwnerHumanID == ownerHumanID && existing.ConfirmStatus != ConfirmReject &&
+			strings.EqualFold(strings.TrimSpace(existing.DisplayName), strings.TrimSpace(displayName)) {
+			return nil, nil, fmt.Errorf("你名下已存在名为「%s」的 AI 搭子，请更换名称或先删除旧搭子", strings.TrimSpace(displayName))
+		}
 	}
 	activeCount := 0
 	for _, existing := range s.Agents {
@@ -683,6 +687,76 @@ func (s *Store) ConfigureAgentConnection(
 	s.appendAuditLocked(ag.ID, ownerHumanID, "configure_agent_connection", fmt.Sprintf("%s/%s", ag.Engine, ag.ModelLabel), now)
 	_ = s.persistLocked(now)
 	return ag, nil
+}
+
+// DeleteAgent removes an owned agent, revokes its connections, strips it from groups,
+// and cleans up its private DM threads & queued inbox items.
+func (s *Store) DeleteAgent(ownerHumanID, agentID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag := s.Agents[agentID]
+	if ag == nil || ag.OwnerHumanID != ownerHumanID {
+		return errors.New("仅 Agent 主人可删除该搭子")
+	}
+	deletedName := ag.DisplayName
+
+	for _, c := range s.Connections {
+		if c.AgentID == agentID && c.Status == "active" {
+			c.Status = "revoked"
+		}
+	}
+	delete(s.OfflineQueues, agentID)
+	delete(s.localSecrets, agentID)
+
+	filteredInbox := make([]InboxItem, 0, len(s.Inbox))
+	for _, it := range s.Inbox {
+		if it.AgentID != agentID {
+			filteredInbox = append(filteredInbox, it)
+		}
+	}
+	s.Inbox = filteredInbox
+
+	for i := range s.Approvals {
+		if s.Approvals[i].AgentID == agentID && s.Approvals[i].Status == governance.ApprovalPending {
+			s.Approvals[i].Status = governance.ApprovalRejected
+		}
+	}
+
+	removedConvIDs := make(map[string]bool)
+	for cid, conv := range s.Conversations {
+		hasAgent := false
+		kept := make([]ConversationMember, 0, len(conv.Members))
+		for _, m := range conv.Members {
+			if m.MemberType == "agent" && m.MemberID == agentID {
+				hasAgent = true
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if !hasAgent {
+			continue
+		}
+		if conv.Type == ConvDMAgent || conv.Type == ConvDMAgentAgent {
+			removedConvIDs[cid] = true
+			delete(s.Conversations, cid)
+		} else {
+			conv.Members = kept
+		}
+	}
+	if len(removedConvIDs) > 0 {
+		filteredMsgs := make([]Message, 0, len(s.Messages))
+		for _, m := range s.Messages {
+			if !removedConvIDs[m.ConversationID] {
+				filteredMsgs = append(filteredMsgs, m)
+			}
+		}
+		s.Messages = filteredMsgs
+	}
+
+	delete(s.Agents, agentID)
+	s.appendAuditLocked(agentID, ownerHumanID, "delete_agent", deletedName, now)
+	_ = s.persistLocked(now)
+	return nil
 }
 
 // Friendships (§2.3 & §4.2)

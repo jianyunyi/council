@@ -440,3 +440,63 @@ func TestLANListenerFallbackWhenPreferredPortOccupied(t *testing.T) {
 		t.Fatal("expected public tunnel domain to be marked publicly reachable")
 	}
 }
+
+func TestAgentUniquenessAndDeletion(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "agent-unique-del-test")
+	store, err := engine.OpenStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	owner, err := store.RegisterHuman("@uniq_owner", "测试主人", "1", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{store: store}
+	handler := srv.routes()
+
+	// 1. Issue first MCP token creates "测试主人的 Muse"
+	code, res1, raw1 := doHTTP(t, handler, http.MethodPost, "/api/access/tokens", "", nil, map[string]any{
+		"platform": "muse",
+		"name":     "测试主人的 Muse",
+	})
+	if code != 200 {
+		t.Fatalf("first token issue failed: %d %s", code, raw1)
+	}
+	tok1 := res1["created_token"].(map[string]any)
+	agentID := tok1["agent_id"].(string)
+
+	// 2. Issuing again WITHOUT target_agent_id and the same display name MUST fail uniqueness check
+	code, errRes, _ := doHTTP(t, handler, http.MethodPost, "/api/access/tokens", "", nil, map[string]any{
+		"platform": "muse",
+		"name":     "测试主人的 Muse",
+	})
+	if code != 400 || errRes["error"].(map[string]any)["code"] != "duplicate_agent_name" {
+		t.Fatalf("expected duplicate_agent_name error, got %d %v", code, errRes)
+	}
+
+	// 3. Rebinding with target_agent_id succeeds cleanly without creating duplicate agent
+	code, resRebind, _ := doHTTP(t, handler, http.MethodPost, "/api/access/tokens", "", nil, map[string]any{
+		"platform":        "muse",
+		"name":            "测试主人的 Muse",
+		"target_agent_id": agentID,
+	})
+	if code != 200 || len(resRebind["my_agents"].([]any)) != 1 {
+		t.Fatalf("expected rebind to keep single agent, got %d len=%d", code, len(resRebind["my_agents"].([]any)))
+	}
+
+	// 4. Delete agent removes it, cleans up its DM, and allows creating the same name again
+	code, delRes, delRaw := doHTTP(t, handler, http.MethodPost, "/api/agents/delete", "", nil, map[string]any{
+		"agent_id": agentID,
+	})
+	if code != 200 {
+		t.Fatalf("delete agent failed: %d %s", code, delRaw)
+	}
+	if len(delRes["my_agents"].([]any)) != 0 || len(delRes["conversations"].([]any)) != 0 {
+		t.Fatalf("expected agent and its DM deleted, got agents=%v convs=%v", delRes["my_agents"], delRes["conversations"])
+	}
+	_ = owner
+}
