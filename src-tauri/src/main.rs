@@ -8,7 +8,8 @@ use std::{
     ffi::c_void,
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
 };
 use tauri::Manager;
 
@@ -98,7 +99,14 @@ struct DaemonChild {
     #[cfg(windows)]
     _job: Option<win_job::JobHandle>,
 }
-struct BackendUrl(String);
+
+struct BackendUrlState {
+    inner: Arc<(Mutex<Option<Result<String, String>>>, Condvar)>,
+}
+
+struct ManagedDaemon {
+    child: Arc<Mutex<Option<DaemonChild>>>,
+}
 
 #[cfg(windows)]
 fn spawn_sociald(app: &tauri::AppHandle) -> Result<(Child, String, Option<win_job::JobHandle>), Box<dyn std::error::Error>> {
@@ -182,8 +190,24 @@ fn spawn_sociald_inner(app: &tauri::AppHandle) -> Result<(Child, String), Box<dy
 }
 
 #[tauri::command]
-fn api_base_url(state: tauri::State<BackendUrl>) -> String {
-    state.0.clone()
+fn api_base_url(state: tauri::State<BackendUrlState>) -> Result<String, String> {
+    let (lock, cvar) = &*state.inner;
+    let guard = lock.lock().map_err(|_| String::from("读取后端地址锁失败"))?;
+    let (guard, _) = cvar
+        .wait_timeout_while(guard, Duration::from_secs(12), |val| val.is_none())
+        .map_err(|_| String::from("等待本地后端就绪超时"))?;
+    match &*guard {
+        Some(res) => res.clone(),
+        None => Err(String::from("本地后端启动超时")),
+    }
+}
+
+#[tauri::command]
+fn window_ready(window: tauri::WebviewWindow) {
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[tauri::command]
@@ -234,23 +258,78 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .setup(|app| {
-            #[cfg(windows)]
-            let (child, url, job) = spawn_sociald(app.handle())?;
-            #[cfg(not(windows))]
-            let (child, url) = spawn_sociald(app.handle())?;
+    let backend_state = Arc::new((Mutex::new(None), Condvar::new()));
+    let daemon_holder: Arc<Mutex<Option<DaemonChild>>> = Arc::new(Mutex::new(None));
 
-            app.manage(DaemonChild {
-                child: Mutex::new(Some(child)),
-                #[cfg(windows)]
-                _job: job,
-            });
-            app.manage(BackendUrl(url));
-            Ok(())
+    tauri::Builder::default()
+        .setup({
+            let backend_state = Arc::clone(&backend_state);
+            let daemon_holder = Arc::clone(&daemon_holder);
+            move |app| {
+                let app_handle = app.handle().clone();
+                let backend_bg = Arc::clone(&backend_state);
+                let daemon_bg = Arc::clone(&daemon_holder);
+                std::thread::spawn(move || {
+                    #[cfg(windows)]
+                    let res = spawn_sociald(&app_handle).map(|(child, url, job)| {
+                        (
+                            DaemonChild {
+                                child: Mutex::new(Some(child)),
+                                _job: job,
+                            },
+                            url,
+                        )
+                    });
+                    #[cfg(not(windows))]
+                    let res = spawn_sociald(&app_handle).map(|(child, url)| {
+                        (
+                            DaemonChild {
+                                child: Mutex::new(Some(child)),
+                            },
+                            url,
+                        )
+                    });
+
+                    let resolved = match res {
+                        Ok((daemon, url)) => {
+                            if let Ok(mut guard) = daemon_bg.lock() {
+                                *guard = Some(daemon);
+                            }
+                            Ok(url)
+                        }
+                        Err(e) => Err(e.to_string()),
+                    };
+
+                    let (lock, cvar) = &*backend_bg;
+                    if let Ok(mut guard) = lock.lock() {
+                        *guard = Some(resolved);
+                        cvar.notify_all();
+                    }
+                });
+
+                // Safety fallback: never leave main window invisible if WebView script stalls
+                let reveal_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    if let Some(w) = reveal_handle.get_webview_window("main") {
+                        if !w.is_visible().unwrap_or(true) {
+                            let _ = w.show();
+                        }
+                    }
+                });
+
+                app.manage(ManagedDaemon {
+                    child: Arc::clone(&daemon_holder),
+                });
+                app.manage(BackendUrlState {
+                    inner: Arc::clone(&backend_state),
+                });
+                Ok(())
+            }
         })
         .invoke_handler(tauri::generate_handler![
             api_base_url,
+            window_ready,
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
@@ -261,11 +340,15 @@ fn main() {
         .expect("构建 Council Social 桌面窗口失败")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
-                if let Some(state) = app_handle.try_state::<DaemonChild>() {
-                    if let Ok(mut guard) = state.child.lock() {
-                        if let Some(mut child) = guard.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                if let Some(state) = app_handle.try_state::<ManagedDaemon>() {
+                    if let Ok(mut outer) = state.child.lock() {
+                        if let Some(daemon) = outer.take() {
+                            if let Ok(mut guard) = daemon.child.lock() {
+                                if let Some(mut child) = guard.take() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                }
+                            }
                         }
                     }
                 }

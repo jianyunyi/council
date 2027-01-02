@@ -116,6 +116,18 @@ func (srv *Server) applyLANListener(handler http.Handler, cfg engine.NetworkConf
 	}()
 }
 
+var (
+	tunnelBinaryOnce  sync.Once
+	tunnelBinaryAvail bool
+)
+
+func cachedTunnelAvailable() bool {
+	tunnelBinaryOnce.Do(func() {
+		tunnelBinaryAvail = findSSHBinary() != "" || findCloudflaredBinary() != ""
+	})
+	return tunnelBinaryAvail
+}
+
 func (srv *Server) networkStatus() map[string]any {
 	cfg := srv.store.GetNetworkConfig()
 	lanIPs := engine.DetectLANIPs()
@@ -156,7 +168,7 @@ func (srv *Server) networkStatus() map[string]any {
 		}
 	}
 	effective := srv.effectiveBaseURL("", "", "")
-	tunnelAvailable := findSSHBinary() != "" || findCloudflaredBinary() != ""
+	tunnelAvailable := cachedTunnelAvailable()
 	return map[string]any{
 		"primary_host":          primaryHost,
 		"primary_listen_addr":   primaryAddr,

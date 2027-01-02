@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Sun, Moon } from 'lucide-react';
 import { api } from './api';
 import { t } from './i18n/zh-CN';
@@ -12,14 +12,35 @@ import {
 } from './components/CodexAnimatedIcons';
 import { AvatarOrb } from './components/AvatarOrb';
 import { BrandMark, DesktopTitleBar } from './components/DesktopTitleBar';
-import { ColdStartGate } from './components/ColdStartGate';
-import { AgentOnboardingModal } from './components/AgentOnboardingModal';
 import { MessagesView } from './components/MessagesView';
-import { ContactsView } from './components/ContactsView';
-import { MomentsView } from './components/MomentsView';
-import { SupervisionView } from './components/SupervisionView';
-import { CouncilView } from './components/CouncilView';
-import { MeView } from './components/MeView';
+
+const ColdStartGate = lazy(() =>
+  import('./components/ColdStartGate').then((m) => ({ default: m.ColdStartGate }))
+);
+const AgentOnboardingModal = lazy(() =>
+  import('./components/AgentOnboardingModal').then((m) => ({ default: m.AgentOnboardingModal }))
+);
+const ContactsView = lazy(() =>
+  import('./components/ContactsView').then((m) => ({ default: m.ContactsView }))
+);
+const MomentsView = lazy(() =>
+  import('./components/MomentsView').then((m) => ({ default: m.MomentsView }))
+);
+const SupervisionView = lazy(() =>
+  import('./components/SupervisionView').then((m) => ({ default: m.SupervisionView }))
+);
+const CouncilView = lazy(() =>
+  import('./components/CouncilView').then((m) => ({ default: m.CouncilView }))
+);
+const MeView = lazy(() =>
+  import('./components/MeView').then((m) => ({ default: m.MeView }))
+);
+
+const viewFallback = (
+  <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] grid place-items-center text-[12.5px] text-[var(--muted)]">
+    正在加载…
+  </div>
+);
 
 type SocialTab = 'messages' | 'contacts' | 'moments' | 'supervision' | 'council' | 'me';
 
@@ -31,11 +52,37 @@ export const App: React.FC = () => {
   const [activeConvId, setActiveConvId] = useState('');
   const [activeCouncilId, setActiveCouncilId] = useState('');
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem('council-social-theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
+    try {
+      localStorage.setItem('council-social-theme', dark ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
   }, [dark]);
+
+  // Signal native desktop window to reveal cleanly after first painted frame (prevents DXGI/WebView green flash)
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      const tauri = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+        }
+      ).__TAURI_INTERNALS__;
+      if (tauri?.invoke) {
+        void tauri.invoke('window_ready').catch(() => {});
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, []);
 
   const refreshState = async () => {
     try {
@@ -78,8 +125,19 @@ export const App: React.FC = () => {
     return (
       <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
         <DesktopTitleBar subtitle={t.appTagline} />
-        <div className="flex-1 min-h-0 grid place-items-center text-[var(--muted)] text-[13px]">
-          正在启动 Council Social…
+        <div className="flex-1 min-h-0 flex p-3 gap-3 overflow-hidden">
+          <div className="w-[64px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] py-3.5 px-2 flex flex-col items-center">
+            <BrandMark size={34} />
+          </div>
+          <div className="w-[300px] shrink-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] p-5 space-y-3">
+            <div className="h-5 w-20 rounded-lg bg-[var(--fill-1)] animate-pulse" />
+            <div className="h-9 rounded-[11px] bg-[var(--fill-1)] animate-pulse" />
+            <div className="h-12 rounded-[14px] bg-[var(--fill-1)] animate-pulse" />
+            <div className="h-12 rounded-[14px] bg-[var(--fill-1)] animate-pulse" />
+          </div>
+          <div className="flex-1 min-w-0 rounded-[22px] bg-[var(--surface)] border border-[var(--line)] grid place-items-center text-[var(--muted)] text-[13px]">
+            正在连接本地社交引擎…
+          </div>
         </div>
       </div>
     );
@@ -111,13 +169,15 @@ export const App: React.FC = () => {
       <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
         <DesktopTitleBar subtitle={t.appTagline} />
         <div className="flex-1 min-h-0 overflow-hidden">
-          <ColdStartGate
-            onComplete={(next, openWizard) => {
-              setState(next);
-              if (openWizard) setShowOnboarding(true);
-              if (next.conversations.length > 0) setActiveConvId(next.conversations[0].id);
-            }}
-          />
+          <Suspense fallback={viewFallback}>
+            <ColdStartGate
+              onComplete={(next, openWizard) => {
+                setState(next);
+                if (openWizard) setShowOnboarding(true);
+                if (next.conversations.length > 0) setActiveConvId(next.conversations[0].id);
+              }}
+            />
+          </Suspense>
         </div>
       </div>
     );
@@ -229,65 +289,81 @@ export const App: React.FC = () => {
       )}
 
       {tab === 'contacts' && (
-        <ContactsView
-          state={state}
-          onStateChange={setState}
-          onOpenOnboarding={() => setShowOnboarding(true)}
-          onOpenConv={(convId) => {
-            setActiveConvId(convId);
-            setTab('messages');
-          }}
-        />
+        <Suspense fallback={viewFallback}>
+          <ContactsView
+            state={state}
+            onStateChange={setState}
+            onOpenOnboarding={() => setShowOnboarding(true)}
+            onOpenConv={(convId) => {
+              setActiveConvId(convId);
+              setTab('messages');
+            }}
+          />
+        </Suspense>
       )}
 
-      {tab === 'moments' && <MomentsView state={state} onStateChange={setState} />}
+      {tab === 'moments' && (
+        <Suspense fallback={viewFallback}>
+          <MomentsView state={state} onStateChange={setState} />
+        </Suspense>
+      )}
 
       {tab === 'supervision' && (
-        <SupervisionView
-          state={state}
-          onStateChange={setState}
-          onOpenConv={(convId) => {
-            setActiveConvId(convId);
-            setTab('messages');
-          }}
-        />
+        <Suspense fallback={viewFallback}>
+          <SupervisionView
+            state={state}
+            onStateChange={setState}
+            onOpenConv={(convId) => {
+              setActiveConvId(convId);
+              setTab('messages');
+            }}
+          />
+        </Suspense>
       )}
 
       {tab === 'council' && (
-        <CouncilView
-          state={state}
-          activeConvId={activeConvId}
-          activeCouncilId={activeCouncilId}
-          onSelectCouncil={setActiveCouncilId}
-          onStateChange={setState}
-        />
+        <Suspense fallback={viewFallback}>
+          <CouncilView
+            state={state}
+            activeConvId={activeConvId}
+            activeCouncilId={activeCouncilId}
+            onSelectCouncil={setActiveCouncilId}
+            onStateChange={setState}
+          />
+        </Suspense>
       )}
 
       {tab === 'me' && (
-        <MeView
-          state={state}
-          dark={dark}
-          onToggleDark={() => setDark((d) => !d)}
-          onStateChange={setState}
-          onOpenOnboarding={() => setShowOnboarding(true)}
-          onJumpTab={(nextTab) => setTab(nextTab)}
-        />
+        <Suspense fallback={viewFallback}>
+          <MeView
+            state={state}
+            dark={dark}
+            onToggleDark={() => setDark((d) => !d)}
+            onStateChange={setState}
+            onOpenOnboarding={() => setShowOnboarding(true)}
+            onJumpTab={(nextTab) => setTab(nextTab)}
+          />
+        </Suspense>
       )}
 
-      <AgentOnboardingModal
-        open={showOnboarding}
-        state={state}
-        ownerName={state.current_human.display_name}
-        onClose={() => setShowOnboarding(false)}
-        onStateChange={setState}
-        onConnected={(nextState, createdConvId) => {
-          setState(nextState);
-          if (createdConvId) {
-            setActiveConvId(createdConvId);
-            setTab('messages');
-          }
-        }}
-      />
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <AgentOnboardingModal
+            open={showOnboarding}
+            state={state}
+            ownerName={state.current_human.display_name}
+            onClose={() => setShowOnboarding(false)}
+            onStateChange={setState}
+            onConnected={(nextState, createdConvId) => {
+              setState(nextState);
+              if (createdConvId) {
+                setActiveConvId(createdConvId);
+                setTab('messages');
+              }
+            }}
+          />
+        </Suspense>
+      )}
       </div>
     </div>
   );

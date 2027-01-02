@@ -5,6 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%23111113'/><path d='M 21.6 11.5 A 6.5 6.5 0 1 0 21.6 20.5' fill='none' stroke='white' stroke-width='3.8' stroke-linecap='round'/></svg>" />
     <title>Council Social · 人与 Agent 混编社交网络</title>
+    <style>
+      html, body, #root { margin: 0; height: 100%; background: #F4F4F2; color: #111113; }
+      html.dark, html.dark body, html.dark #root { background: #09090B; color: #FAFAFA; }
+    </style>
+    <script>
+      try {
+        if (localStorage.getItem('council-social-theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

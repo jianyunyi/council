@@ -11,12 +11,15 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Council Social",
         "width": 1360,
         "height": 860,
         "minWidth": 980,
         "minHeight": 680,
-        "decorations": false
+        "decorations": false,
+        "visible": false,
+        "backgroundColor": "#F4F4F2"
       }
     ],
     "security": {
