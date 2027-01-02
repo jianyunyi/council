@@ -311,8 +311,8 @@ func (srv *Server) routes() http.Handler {
 			ApprovalMode   governance.ApprovalMode  `json:"approval_mode"`
 			EndpointURL    string                   `json:"endpoint_url"`
 			LocalSecret    string                   `json:"local_secret"`
-			DailyLimit     int                      `json:"daily_limit"`
-			MonthlyLimit   int                      `json:"monthly_limit"`
+			DailyLimit     *int                     `json:"daily_limit"`
+			MonthlyLimit   *int                     `json:"monthly_limit"`
 		}
 		if err := decodeBody(r, &body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -325,11 +325,19 @@ func (srv *Server) routes() http.Handler {
 		if secret == "" && body.ProviderID != "" {
 			secret = srv.store.GetProviderSecret(body.OwnerHumanID, body.ProviderID)
 		}
+		dailyLimit := -1
+		if body.DailyLimit != nil {
+			dailyLimit = *body.DailyLimit
+		}
+		monthlyLimit := -1
+		if body.MonthlyLimit != nil {
+			monthlyLimit = *body.MonthlyLimit
+		}
 		ag, conv, err := srv.store.ConnectAgent(
 			body.OwnerHumanID, body.Handle, body.DisplayName, body.Avatar,
 			body.Engine, body.ModelLabel, body.CapabilityTags,
 			body.Permission, body.ApprovalMode, body.EndpointURL, secret,
-			body.DailyLimit, body.MonthlyLimit, time.Now().UTC(),
+			dailyLimit, monthlyLimit, time.Now().UTC(),
 		)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)

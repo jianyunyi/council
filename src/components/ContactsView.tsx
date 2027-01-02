@@ -355,7 +355,9 @@ export const ContactsView: React.FC<Props> = ({ state, onStateChange, onOpenConv
                   </div>
                   <div className="text-[12.5px] text-[var(--text-2)]">
                     今日预算消耗：{selectedAgent.budget.daily_used_tokens.toLocaleString()} /{' '}
-                    {selectedAgent.budget.daily_limit_tokens.toLocaleString()} tokens
+                    {selectedAgent.budget.daily_limit_tokens > 0
+                      ? `${selectedAgent.budget.daily_limit_tokens.toLocaleString()} tokens`
+                      : '无上限'}
                     {selectedAgent.budget.used_estimated ? '（含估算）' : ''}
                   </div>
                 </div>

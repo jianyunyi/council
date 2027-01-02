@@ -274,7 +274,9 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     setError('');
     setSubmitting(true);
     try {
-      const nextState = await api.connectAgent({
+        const parsedDailyLimit =
+          Number.isFinite(dailyLimit) && dailyLimit >= 0 ? Math.floor(dailyLimit) : 50000;
+        const nextState = await api.connectAgent({
         provider_id: selectedProviderId || undefined,
         handle: handle.trim().startsWith('@') ? handle.trim() : `@${handle.trim()}`,
         display_name: displayName.trim(),
@@ -289,8 +291,8 @@ export const AgentOnboardingModal: React.FC<Props> = ({
         approval_mode: approvalMode,
         endpoint_url: endpointUrl.trim(),
         local_secret: localSecret.trim(),
-        daily_limit: Number(dailyLimit) || 50000,
-        monthly_limit: (Number(dailyLimit) || 50000) * 20,
+        daily_limit: parsedDailyLimit,
+        monthly_limit: parsedDailyLimit === 0 ? 0 : parsedDailyLimit * 20,
       });
       const createdId = (nextState as SocialState & { connected_agent_id?: string }).connected_agent_id;
       if (createdId && localSecret.trim()) {
@@ -975,13 +977,38 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] text-[var(--text-2)] mb-1">每日 Token 预算上限</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-[12px] text-[var(--text-2)]">
+                        每日 Token 预算上限（0 表示无上限）
+                      </label>
+                      {dailyLimit === 0 ? (
+                        <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--green-soft)] text-[var(--green)] font-semibold">
+                          无上限
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDailyLimit(0)}
+                          className="text-[10.5px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          设为无上限 (0)
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="number"
-                      min={500}
+                      min={0}
                       step={1000}
                       value={dailyLimit}
-                      onChange={(e) => setDailyLimit(Number(e.target.value))}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setDailyLimit(0);
+                          return;
+                        }
+                        const num = Math.floor(Number(raw));
+                        setDailyLimit(Number.isFinite(num) && num >= 0 ? num : 0);
+                      }}
                       className="w-full h-9 px-3 rounded-xl bg-[var(--fill-1)] text-[13px] outline-none"
                     />
                   </div>

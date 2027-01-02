@@ -210,7 +210,7 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
         avatar: ag.avatar,
         ownerDisplayName: ag.owner_display_name,
         capabilityTags: ag.capability_tags,
-        badgeText: `余 ${remPct}%`,
+        badgeText: ag.budget.daily_limit_tokens > 0 ? `余 ${remPct}%` : '无上限',
         badgeTone: 'green',
       });
     }

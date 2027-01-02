@@ -386,3 +386,66 @@ func TestAllDocEnginesAndMultiDialectModelConnector(t *testing.T) {
 		t.Fatal("SECURITY FAILURE: configured secret leaked to SQLite")
 	}
 }
+
+func TestDailyBudgetZeroMeansUnlimited(t *testing.T) {
+	now := time.Now().UTC()
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hum, err := st.RegisterHuman("@budget_tester", "预算测试", "1", "hi", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ConnectAgent with daily_limit=0 keeps 0 (unlimited) for both daily and monthly
+	unlim, unlimDM, err := st.ConnectAgent(
+		hum.ID, "@bot_unlim", "无限助手", "2", "codex", "gpt-5.2",
+		[]string{"测试"}, adapters.PermTalkOnly, governance.ModeAuto, "", "",
+		0, 0, now,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlim.Budget.DailyLimitTokens != 0 || unlim.Budget.MonthlyLimitTokens != 0 {
+		t.Fatalf("expected 0/0 unlimited budget, got daily=%d monthly=%d", unlim.Budget.DailyLimitTokens, unlim.Budget.MonthlyLimitTokens)
+	}
+	if _, _, err := st.SendAgentMessage(unlimDM.ID, unlim.ID, hum.ID, "user", "大额消耗测试", "", nil, 120000, false, false, now); err != nil {
+		t.Fatalf("unexpected error with unlimited budget: %v", err)
+	}
+	if _, _, err := st.SendAgentMessage(unlimDM.ID, unlim.ID, hum.ID, "user", "继续回复不应受限", "", nil, 250000, false, false, now); err != nil {
+		t.Fatalf("expected unlimited agent to continue sending: %v", err)
+	}
+	if st.Agents[unlim.ID].Paused {
+		t.Fatal("expected unlimited agent not to auto-pause")
+	}
+
+	// 2. ConnectAgent with capped limit hits pause at 100%, then updating daily_limit to 0 unpauses & clears monthly cap
+	capped, capDM, err := st.ConnectAgent(
+		hum.ID, "@bot_cap", "限额助手", "3", "codex", "gpt-5.2",
+		[]string{"测试"}, adapters.PermTalkOnly, governance.ModeAuto, "", "",
+		100, 1000, now,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SendAgentMessage(capDM.ID, capped.ID, hum.ID, "user", "超限回复", "", nil, 150, false, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Agents[capped.ID].Paused {
+		t.Fatal("expected capped agent to auto-pause after reaching daily limit")
+	}
+	zero := 0
+	if _, err := st.UpdateAgentSettings(hum.ID, capped.ID, nil, nil, nil, nil, nil, nil, nil, &zero, nil, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if st.Agents[capped.ID].Paused || st.Agents[capped.ID].Budget.DailyLimitTokens != 0 || st.Agents[capped.ID].Budget.MonthlyLimitTokens != 0 {
+		t.Fatalf("expected updating daily_limit to 0 to unpause and unlock monthly cap, got paused=%v daily=%d monthly=%d",
+			st.Agents[capped.ID].Paused, st.Agents[capped.ID].Budget.DailyLimitTokens, st.Agents[capped.ID].Budget.MonthlyLimitTokens)
+	}
+	if _, _, err := st.SendAgentMessage(capDM.ID, capped.ID, hum.ID, "user", "解锁后可继续回复", "", nil, 5000, false, false, now); err != nil {
+		t.Fatalf("expected agent unlocked by daily_limit=0 to send: %v", err)
+	}
+}

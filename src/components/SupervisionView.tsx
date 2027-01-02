@@ -36,6 +36,8 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
   const [wakeAck, setWakeAck] = useState(false);
   const [rebindCode, setRebindCode] = useState<{ agentId: string; code: string } | null>(null);
   const [wakeFeedback, setWakeFeedback] = useState('');
+  const [editingBudgetAgentId, setEditingBudgetAgentId] = useState<string | null>(null);
+  const [draftDailyLimit, setDraftDailyLimit] = useState<number>(0);
 
   const anyRunning = state.my_agents.some((a) => !a.paused);
   const pendingApprovals = (state.approvals || []).filter((a) => a.request.status === 'pending');
@@ -164,19 +166,23 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                     className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
                       ag.paused
                         ? 'bg-[var(--red-soft)] text-[var(--red)]'
-                        : pct >= 80
-                          ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
-                          : 'bg-[var(--green-soft)] text-[var(--green)]'
+                        : ag.budget.daily_limit_tokens <= 0
+                          ? 'bg-[var(--green-soft)] text-[var(--green)]'
+                          : pct >= 80
+                            ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                            : 'bg-[var(--green-soft)] text-[var(--green)]'
                     }`}
                   >
-                    {ag.paused ? '已暂停' : `${pct}%`}
+                    {ag.paused ? '已暂停' : ag.budget.daily_limit_tokens <= 0 ? '无上限' : `${pct}%`}
                   </span>
                 </div>
 
                 <div className="text-[20px] font-bold tracking-tight tabular-nums">
                   {ag.budget.daily_used_tokens.toLocaleString()}{' '}
                   <span className="text-[12px] font-normal text-[var(--muted)]">
-                    / {ag.budget.daily_limit_tokens.toLocaleString()}
+                    {ag.budget.daily_limit_tokens > 0
+                      ? `/ ${ag.budget.daily_limit_tokens.toLocaleString()}`
+                      : '/ 无上限'}
                     {ag.budget.used_estimated ? ' 估算' : ''}
                   </span>
                 </div>
@@ -186,13 +192,27 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
                     className={`h-full rounded-full ${
                       pct >= 100 ? 'bg-[var(--red)]' : pct >= 80 ? 'bg-[var(--amber)]' : 'bg-[var(--text)]'
                     }`}
-                    style={{ width: `${pct}%` }}
+                    style={{ width: `${ag.budget.daily_limit_tokens > 0 ? pct : 0}%` }}
                   />
                 </div>
 
                 <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)] pt-1">
                   <span>{ag.permission_level} · {ag.approval_mode}</span>
                   <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingBudgetAgentId === ag.id) {
+                          setEditingBudgetAgentId(null);
+                          return;
+                        }
+                        setEditingBudgetAgentId(ag.id);
+                        setDraftDailyLimit(ag.budget.daily_limit_tokens);
+                      }}
+                      className="font-medium text-[var(--text-2)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      调预算
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -235,6 +255,72 @@ export const SupervisionView: React.FC<Props> = ({ state, onStateChange, onOpenC
 
                 {offlineQueue.length > 0 && (
                   <div className="text-[11px] text-[var(--amber)]">离线待补答留言：{offlineQueue.length} 条</div>
+                )}
+
+                {editingBudgetAgentId === ag.id && (
+                  <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-2 text-[11.5px] animate-view-in">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-2)]">每日 Token 预算上限（0 表示无上限）</span>
+                      {draftDailyLimit === 0 ? (
+                        <span className="text-[10.5px] text-[var(--green)] font-semibold">无上限</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDraftDailyLimit(0)}
+                          className="text-[10.5px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          设为 0（无上限）
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={draftDailyLimit}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            setDraftDailyLimit(0);
+                            return;
+                          }
+                          const num = Math.floor(Number(raw));
+                          setDraftDailyLimit(Number.isFinite(num) && num >= 0 ? num : 0);
+                        }}
+                        className="flex-1 min-w-0 h-7 px-2.5 rounded-lg bg-[var(--fill-1)] text-[12px] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError('');
+                          const limit =
+                            Number.isFinite(draftDailyLimit) && draftDailyLimit >= 0
+                              ? Math.floor(draftDailyLimit)
+                              : 0;
+                          try {
+                            const next = await api.updateAgent({
+                              agent_id: ag.id,
+                              daily_limit: limit,
+                              monthly_limit: limit === 0 ? 0 : limit * 20,
+                            });
+                            onStateChange(next);
+                            setEditingBudgetAgentId(null);
+                            setWakeFeedback(
+                              limit === 0
+                                ? `已将「${ag.display_name}」设为每日预算无上限`
+                                : `已将「${ag.display_name}」每日预算调整为 ${limit.toLocaleString()} tokens`
+                            );
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : '调整预算失败');
+                          }
+                        }}
+                        className="press-scale h-7 px-3 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[11px] font-semibold cursor-pointer"
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {panelOpen && (

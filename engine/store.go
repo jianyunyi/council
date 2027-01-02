@@ -427,10 +427,12 @@ func (s *Store) ConnectAgent(
 	if avatar == "" {
 		avatar = "2"
 	}
-	if dailyLimit <= 0 {
+	if dailyLimit < 0 {
 		dailyLimit = 50000
 	}
-	if monthlyLimit <= 0 {
+	if dailyLimit == 0 && monthlyLimit < 0 {
+		monthlyLimit = 0
+	} else if monthlyLimit < 0 {
 		monthlyLimit = 1000000
 	}
 	cleanEndpoint := strings.TrimSpace(endpointURL)
@@ -576,7 +578,12 @@ func (s *Store) UpdateAgentSettings(
 	}
 	if dailyLimit != nil && *dailyLimit >= 0 {
 		ag.Budget.DailyLimitTokens = *dailyLimit
-		if *dailyLimit == 0 || ag.Budget.DailyUsedTokens < *dailyLimit {
+		if *dailyLimit == 0 {
+			if monthlyLimit == nil {
+				ag.Budget.MonthlyLimitTokens = 0
+			}
+			ag.Paused = false
+		} else if ag.Budget.DailyUsedTokens < *dailyLimit {
 			ag.Paused = false
 		}
 	}
