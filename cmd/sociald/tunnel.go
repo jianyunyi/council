@@ -76,7 +76,7 @@ func (srv *Server) stopTunnel() {
 func verifyTunnelReachable(publicURL string) error {
 	client := &http.Client{Timeout: 6 * time.Second}
 	var lastErr error
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		if i > 0 {
 			time.Sleep(1500 * time.Millisecond)
 		}
@@ -128,11 +128,11 @@ func (srv *Server) startTunnel(mode string) (string, error) {
 	case "ssh":
 		order = []string{"ssh"}
 	default:
-		if findSSHBinary() != "" {
-			order = append(order, "ssh")
-		}
 		if findCloudflaredBinary() != "" {
 			order = append(order, "cloudflared")
+		}
+		if findSSHBinary() != "" {
+			order = append(order, "ssh")
 		}
 	}
 	if len(order) == 0 {
@@ -329,8 +329,8 @@ func (srv *Server) startCloudflaredTunnel(localPort string) (string, error) {
 	case detail := <-errCh:
 		_ = cmd.Process.Kill()
 		return "", fmt.Errorf("cloudflared 隧道提前退出: %s", strings.TrimSpace(detail))
-	case <-time.After(15 * time.Second):
+	case <-time.After(22 * time.Second):
 		_ = cmd.Process.Kill()
-		return "", errors.New("cloudflared 未能在 15s 内注册边缘连接")
+		return "", errors.New("cloudflared 未能在 22s 内注册边缘连接")
 	}
 }
