@@ -85,7 +85,7 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
         className="flex-1 min-h-[48px] flex items-center gap-2.5 pl-3.5 pr-3 min-w-0 cursor-default overflow-visible"
       >
         <BrandMark size={22} className="pointer-events-none shrink-0" />
-        <LdLetterJump text="Council Social" size={12} speed={1} mainColor="#ffd60a" secondaryColor="#ff2d55" compact className="pointer-events-none" />
+        <LdLetterJump text="Council Social" size={14} speed={1} variant="blend" className="pointer-events-none" />
         {subtitle && (
           <span className="text-[11px] text-[var(--muted)] pointer-events-none truncate hidden md:inline">
             · {subtitle}

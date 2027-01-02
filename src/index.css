@@ -271,11 +271,21 @@ html, body {
   padding-bottom: 0.22em;
 }
 
+.uvr10-ltr.uvr10-ltr-blend {
+  padding-top: 0.42em;
+  padding-bottom: 0.08em;
+}
+
 .uvr10-ltr .w {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.24em;
   max-width: 100%;
+}
+
+.uvr10-ltr.uvr10-ltr-blend .w {
+  gap: 0.03em;
+  align-items: baseline;
 }
 
 .uvr10-ltr .w span {
@@ -323,6 +333,30 @@ html, body {
   --r: 11deg;
 }
 
+.uvr10-ltr.uvr10-ltr-blend .w span,
+.uvr10-ltr.uvr10-ltr-blend .w span:nth-child(4n+2),
+.uvr10-ltr.uvr10-ltr-blend .w span:nth-child(4n+3),
+.uvr10-ltr.uvr10-ltr-blend .w span:nth-child(4n+4) {
+  width: auto;
+  height: 1.25em;
+  padding: 0 0.015em;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 700;
+  font-size: 1.05em;
+  letter-spacing: -0.02em;
+  text-transform: none;
+  color: var(--fg, var(--text));
+  animation-name: uvr10-ltr-blend;
+}
+
+.uvr10-ltr.uvr10-ltr-blend .w span.sp {
+  width: 0.28em;
+  padding: 0;
+}
+
 @keyframes uvr10-ltr {
   0%, 42%, 100% {
     translate: 0 0;
@@ -348,6 +382,34 @@ html, body {
   }
   38% {
     scale: 0.97 1.04;
+  }
+}
+
+@keyframes uvr10-ltr-blend {
+  0%, 42%, 100% {
+    translate: 0 0;
+    scale: 1;
+    rotate: 0deg;
+  }
+  7% {
+    translate: 0 0;
+    scale: 1.16 0.78;
+    rotate: 0deg;
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  21% {
+    translate: 0 -0.52em;
+    scale: 0.94 1.08;
+    rotate: var(--r);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  33% {
+    translate: 0 0;
+    scale: 1.14 0.82;
+    rotate: 0deg;
+  }
+  38% {
+    scale: 0.97 1.03;
   }
 }
 

@@ -15,6 +15,8 @@ export interface LdLetterJumpProps {
   onClick?: () => void;
   className?: string;
   compact?: boolean;
+  /** 'blend' keeps only the wave jump animation so letters integrate cleanly into the background; 'tiles' shows colored tiles. */
+  variant?: 'blend' | 'tiles';
 }
 
 const clamp = (val: number, lo: number, hi: number) =>
@@ -29,6 +31,7 @@ export const LdLetterJump: React.FC<LdLetterJumpProps> = ({
   onClick,
   className = '',
   compact = false,
+  variant = 'blend',
 }) => {
   const safeSize = clamp(size, 12, 24);
   const safeSpeed = clamp(speed, 0.5, 2);
@@ -64,7 +67,7 @@ export const LdLetterJump: React.FC<LdLetterJumpProps> = ({
         onClick={onClick}
         aria-label={text}
         style={vars}
-        className={`uvr10-ltr ${compact ? 'uvr10-ltr-compact' : ''} inline-flex items-center min-h-[44px] min-w-[44px] bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text)] rounded-lg ${className}`}
+        className={`uvr10-ltr ${compact ? 'uvr10-ltr-compact' : ''} ${variant === 'blend' ? 'uvr10-ltr-blend' : ''} inline-flex items-center min-h-[44px] min-w-[44px] bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text)] rounded-lg ${className}`}
       >
         {tiles}
       </button>
@@ -77,7 +80,7 @@ export const LdLetterJump: React.FC<LdLetterJumpProps> = ({
       aria-label={text}
       tabIndex={0}
       style={vars}
-      className={`uvr10-ltr ${compact ? 'uvr10-ltr-compact' : ''} inline-flex items-center min-h-[44px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text)] rounded-lg ${className}`}
+      className={`uvr10-ltr ${compact ? 'uvr10-ltr-compact' : ''} ${variant === 'blend' ? 'uvr10-ltr-blend' : ''} inline-flex items-center min-h-[44px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text)] rounded-lg ${className}`}
     >
       {tiles}
     </div>
