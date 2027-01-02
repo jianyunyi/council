@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -385,5 +386,46 @@ func TestTwoPhaseChatOrderAndRetry(t *testing.T) {
 	lastMsg := rMsgs[len(rMsgs)-1].(map[string]any)
 	if lastMsg["sender_type"] != "agent" || !strings.Contains(lastMsg["body"].(string), "已收到你的问题") {
 		t.Fatalf("expected live agent reply after retry, got %+v", lastMsg)
+	}
+}
+
+func TestLANListenerFallbackWhenPreferredPortOccupied(t *testing.T) {
+	blocker, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	busyPort := blocker.Addr().(*net.TCPAddr).Port
+
+	store, err := engine.OpenStore(filepath.Join(t.TempDir(), "lan-fallback-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	srv := &Server{
+		store: store,
+		net: &networkRuntime{
+			primaryHost: "127.0.0.1",
+			primaryAddr: "127.0.0.1:0",
+		},
+	}
+	handler := srv.routes()
+	srv.applyLANListener(handler, engine.NetworkConfig{LANEnabled: true, LANPort: busyPort})
+	defer func() {
+		if srv.net.lanServer != nil {
+			_ = srv.net.lanServer.Close()
+		}
+	}()
+
+	st := srv.networkStatus()
+	if st["lan_error"] != "" {
+		t.Fatalf("expected clean fallback without lan_error, got %v", st["lan_error"])
+	}
+	if st["lan_listening"] != true {
+		t.Fatalf("expected lan_listening=true on fallback port, got %v", st["lan_listening"])
+	}
+	if st["lan_port"] == busyPort {
+		t.Fatalf("expected fallback port different from occupied %d", busyPort)
 	}
 }

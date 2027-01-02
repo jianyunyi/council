@@ -20,6 +20,7 @@ type networkRuntime struct {
 	lanListener       net.Listener
 	lanServer         *http.Server
 	lanListenAddr     string
+	lanRequestedPort  int
 	lanError          string
 	tunnelCmd         *exec.Cmd
 	tunnelURL         string
@@ -67,8 +68,7 @@ func (srv *Server) applyLANListener(handler http.Handler, cfg engine.NetworkConf
 	if port <= 0 {
 		port = engine.DefaultLANPort
 	}
-	wantAddr := fmt.Sprintf("0.0.0.0:%d", port)
-	if srv.net.lanListener != nil && srv.net.lanListenAddr == wantAddr {
+	if srv.net.lanListener != nil && srv.net.lanRequestedPort == port {
 		srv.net.lanError = ""
 		return
 	}
@@ -77,16 +77,39 @@ func (srv *Server) applyLANListener(handler http.Handler, cfg engine.NetworkConf
 		srv.net.lanServer = nil
 		srv.net.lanListener = nil
 		srv.net.lanListenAddr = ""
+		srv.net.lanRequestedPort = 0
 	}
-	ln, err := net.Listen("tcp4", wantAddr)
-	if err != nil {
-		srv.net.lanError = fmt.Sprintf("开启局域网监听 %s 失败: %v", wantAddr, err)
+
+	// Try preferred port first; if occupied (e.g. another instance or dev preview holds 4319),
+	// automatically fall back to nearby free ports and finally an OS-assigned ephemeral port.
+	var candidates []string
+	candidates = append(candidates, fmt.Sprintf("0.0.0.0:%d", port))
+	for offset := 1; offset <= 10; offset++ {
+		if port+offset <= 65535 {
+			candidates = append(candidates, fmt.Sprintf("0.0.0.0:%d", port+offset))
+		}
+	}
+	candidates = append(candidates, "0.0.0.0:0")
+
+	var ln net.Listener
+	var lastErr error
+	for _, addr := range candidates {
+		l, err := net.Listen("tcp4", addr)
+		if err == nil {
+			ln = l
+			break
+		}
+		lastErr = err
+	}
+	if ln == nil {
+		srv.net.lanError = fmt.Sprintf("开启局域网监听 0.0.0.0:%d 失败: %v", port, lastErr)
 		return
 	}
 	httpSrv := &http.Server{Handler: handler}
 	srv.net.lanListener = ln
 	srv.net.lanServer = httpSrv
 	srv.net.lanListenAddr = ln.Addr().String()
+	srv.net.lanRequestedPort = port
 	srv.net.lanError = ""
 	go func() {
 		_ = httpSrv.Serve(ln)
@@ -124,6 +147,13 @@ func (srv *Server) networkStatus() map[string]any {
 	lanPort := cfg.LANPort
 	if lanPort <= 0 {
 		lanPort = engine.DefaultLANPort
+	}
+	if lanAddr != "" {
+		if _, pStr, err := net.SplitHostPort(lanAddr); err == nil {
+			if pNum, convErr := strconv.Atoi(pStr); convErr == nil && pNum > 0 {
+				lanPort = pNum
+			}
+		}
 	}
 	effective := srv.effectiveBaseURL("", "", "")
 	tunnelAvailable := findSSHBinary() != "" || findCloudflaredBinary() != ""
