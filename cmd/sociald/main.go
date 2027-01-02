@@ -705,6 +705,90 @@ func (srv *Server) routes() http.Handler {
 		}
 		srv.handleState(w, r)
 	})
+	dispatchTriggeredAgents := func(r *http.Request, convID, senderHumanID, bodyText, replyToMsgID, localKey string, triggered []string) {
+		visited := make(map[string]bool)
+		type queueItem struct {
+			agentID       string
+			triggeredByID string
+			reason        string
+			prompt        string
+			replyToMsgID  string
+			depth         int
+		}
+		var queue []queueItem
+		for _, agID := range triggered {
+			reason := "被 @ 或回复召唤"
+			if !strings.Contains(strings.ToLower(bodyText), "@") {
+				if matched := srv.store.MatchReasonForAgent(convID, agID, bodyText); matched != "" {
+					reason = "按职能「" + matched + "」主动接话"
+				} else {
+					reason = "单聊自动响应"
+				}
+			}
+			queue = append(queue, queueItem{
+				agentID:       agID,
+				triggeredByID: senderHumanID,
+				reason:        reason,
+				prompt:        bodyText,
+				replyToMsgID:  replyToMsgID,
+				depth:         0,
+			})
+		}
+		for len(queue) > 0 && len(visited) < 3 {
+			item := queue[0]
+			queue = queue[1:]
+			if visited[item.agentID] {
+				continue
+			}
+			visited[item.agentID] = true
+			if isSelf, agOwner := srv.store.IsSelfConnectedAgent(item.agentID); isSelf {
+				base := publicBaseURLFromReq(srv, r)
+				go func(agID, cid string, byOwner bool) {
+					_, _ = srv.store.DispatchWake(context.Background(), agID, cid, "mention", byOwner, base, time.Now().UTC())
+				}(item.agentID, convID, item.triggeredByID == agOwner)
+				continue
+			}
+			reply, tok, est, _, genErr := srv.store.GenerateAgentReplyDetailed(r.Context(), convID, item.agentID, item.prompt, localKey, item.depth)
+			if genErr != nil {
+				_, _ = srv.store.SendFailedAgentMessage(
+					convID, item.agentID, item.triggeredByID, item.reason,
+					item.replyToMsgID, item.prompt, genErr.Error(), 1, 2, time.Now().UTC(),
+				)
+				continue
+			}
+			if strings.TrimSpace(reply) == "" || strings.HasPrefix(strings.TrimSpace(reply), "[SKIP]") {
+				continue
+			}
+			sentMsg, _, sendErr := srv.store.SendAgentMessage(convID, item.agentID, item.triggeredByID, item.reason, reply, item.replyToMsgID, nil, tok, est, false, time.Now().UTC())
+			if sendErr != nil {
+				_, _ = srv.store.SendFailedAgentMessage(
+					convID, item.agentID, item.triggeredByID, item.reason,
+					item.replyToMsgID, item.prompt, sendErr.Error(), 1, 2, time.Now().UTC(),
+				)
+				continue
+			}
+			if sentMsg == nil {
+				continue
+			}
+			// Bounded AI-to-AI specialty @handoff (max depth 1 hop per human prompt, respects anti-spam & AllowFriendMention)
+			if item.depth < 1 {
+				handoffIDs := srv.store.DetermineHandoffTargets(convID, item.agentID, reply, time.Now().UTC())
+				for _, targetID := range handoffIDs {
+					if !visited[targetID] {
+						queue = append(queue, queueItem{
+							agentID:       targetID,
+							triggeredByID: item.agentID,
+							reason:        "AI 伙伴按职能 @ 转交",
+							prompt:        reply,
+							replyToMsgID:  sentMsg.ID,
+							depth:         item.depth + 1,
+						})
+					}
+				}
+			}
+		}
+	}
+
 	mux.HandleFunc("/api/messages/send", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			ConversationID string   `json:"conversation_id"`
@@ -727,70 +811,93 @@ func (srv *Server) routes() http.Handler {
 			return
 		}
 		localKey := r.Header.Get("X-Local-Agent-Key")
-		visited := make(map[string]bool)
-		type queueItem struct {
-			agentID       string
-			triggeredByID string
-			reason        string
-			prompt        string
-			replyToMsgID  string
-			depth         int
+		dispatchTriggeredAgents(r, body.ConversationID, body.SenderHumanID, body.Body, msg.ID, localKey, triggered)
+		srv.handleState(w, r)
+	})
+
+	mux.HandleFunc("/api/messages/human", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string   `json:"conversation_id"`
+			SenderHumanID  string   `json:"sender_human_id"`
+			Body           string   `json:"body"`
+			ReplyToID      string   `json:"reply_to_id"`
+			Mentions       []string `json:"mentions"`
 		}
-		var queue []queueItem
-		for _, agID := range triggered {
-			reason := "被 @ 或回复召唤"
-			if !strings.Contains(strings.ToLower(body.Body), "@") {
-				if matched := srv.store.MatchReasonForAgent(body.ConversationID, agID, body.Body); matched != "" {
-					reason = "按职能「" + matched + "」主动接话"
-				} else {
-					reason = "单聊自动响应"
-				}
-			}
-			queue = append(queue, queueItem{
-				agentID:       agID,
-				triggeredByID: body.SenderHumanID,
-				reason:        reason,
-				prompt:        body.Body,
-				replyToMsgID:  msg.ID,
-				depth:         0,
-			})
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
 		}
-		for len(queue) > 0 && len(visited) < 3 {
-			item := queue[0]
-			queue = queue[1:]
-			if visited[item.agentID] {
-				continue
-			}
-			visited[item.agentID] = true
-			if isSelf, agOwner := srv.store.IsSelfConnectedAgent(item.agentID); isSelf {
-				base := publicBaseURLFromReq(srv, r)
-				go func(agID, cid string, byOwner bool) {
-					_, _ = srv.store.DispatchWake(context.Background(), agID, cid, "mention", byOwner, base, time.Now().UTC())
-				}(item.agentID, body.ConversationID, item.triggeredByID == agOwner)
-				continue
-			}
-			reply, tok, est := srv.store.GenerateAgentReply(r.Context(), body.ConversationID, item.agentID, item.prompt, localKey, item.depth)
-			if strings.TrimSpace(reply) == "" || strings.HasPrefix(strings.TrimSpace(reply), "[SKIP]") {
-				continue
-			}
-			sentMsg, _, sendErr := srv.store.SendAgentMessage(body.ConversationID, item.agentID, item.triggeredByID, item.reason, reply, item.replyToMsgID, nil, tok, est, false, time.Now().UTC())
-			if sendErr != nil || sentMsg == nil {
-				continue
-			}
-			// Bounded AI-to-AI specialty @handoff (max depth 1 hop per human prompt, respects anti-spam & AllowFriendMention)
-			if item.depth < 1 {
-				handoffIDs := srv.store.DetermineHandoffTargets(body.ConversationID, item.agentID, reply, time.Now().UTC())
-				for _, targetID := range handoffIDs {
-					if !visited[targetID] {
-						queue = append(queue, queueItem{
-							agentID:       targetID,
-							triggeredByID: item.agentID,
-							reason:        "AI 伙伴按职能 @ 转交",
-							prompt:        reply,
-							replyToMsgID:  sentMsg.ID,
-							depth:         item.depth + 1,
-						})
-					}
+		if body.SenderHumanID == "" {
+			body.SenderHumanID = srv.store.CurrentHumanID
+		}
+		now := time.Now().UTC()
+		msg, triggered, err := srv.store.SendHumanMessage(body.ConversationID, body.SenderHumanID, body.Body, body.ReplyToID, body.Mentions, now)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := srv.buildClientState(time.Now().UTC())
+		st["message_id"] = msg.ID
+		st["triggered_agents"] = triggered
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("/api/messages/dispatch", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID  string   `json:"conversation_id"`
+			SenderHumanID   string   `json:"sender_human_id"`
+			Body            string   `json:"body"`
+			MessageID       string   `json:"message_id"`
+			TriggeredAgents []string `json:"triggered_agents"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.SenderHumanID == "" {
+			body.SenderHumanID = srv.store.CurrentHumanID
+		}
+		localKey := r.Header.Get("X-Local-Agent-Key")
+		dispatchTriggeredAgents(r, body.ConversationID, body.SenderHumanID, body.Body, body.MessageID, localKey, body.TriggeredAgents)
+		srv.handleState(w, r)
+	})
+
+	mux.HandleFunc("/api/messages/retry", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string `json:"conversation_id"`
+			MessageID      string `json:"message_id"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		agID, trigBy, reason, prompt, replyToID, nextAttempt, maxRetries, err := srv.store.PrepareRetryMessage(body.ConversationID, body.MessageID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		localKey := r.Header.Get("X-Local-Agent-Key")
+		reply, tok, est, _, genErr := srv.store.GenerateAgentReplyDetailed(r.Context(), body.ConversationID, agID, prompt, localKey, 0)
+		if genErr != nil {
+			_, _ = srv.store.SendFailedAgentMessage(
+				body.ConversationID, agID, trigBy, reason,
+				replyToID, prompt, genErr.Error(), nextAttempt, maxRetries, time.Now().UTC(),
+			)
+			srv.handleState(w, r)
+			return
+		}
+		if strings.TrimSpace(reply) != "" && !strings.HasPrefix(strings.TrimSpace(reply), "[SKIP]") {
+			sentMsg, _, sendErr := srv.store.SendAgentMessage(body.ConversationID, agID, trigBy, reason, reply, replyToID, nil, tok, est, false, time.Now().UTC())
+			if sendErr != nil {
+				_, _ = srv.store.SendFailedAgentMessage(
+					body.ConversationID, agID, trigBy, reason,
+					replyToID, prompt, sendErr.Error(), nextAttempt, maxRetries, time.Now().UTC(),
+				)
+			} else if sentMsg != nil {
+				handoffIDs := srv.store.DetermineHandoffTargets(body.ConversationID, agID, reply, time.Now().UTC())
+				if len(handoffIDs) > 0 {
+					dispatchTriggeredAgents(r, body.ConversationID, agID, reply, sentMsg.ID, localKey, handoffIDs)
+					return
 				}
 			}
 		}

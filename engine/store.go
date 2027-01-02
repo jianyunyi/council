@@ -498,24 +498,21 @@ func (s *Store) ConnectAgent(
 		CreatedAt: now,
 	}
 	s.Conversations[conv.ID] = conv
-	introBody := fmt.Sprintf("你好 %s！我是你的 agent「%s」（引擎：%s）。当前权限为 %s，一切操作受你监督。", owner.DisplayName, ag.DisplayName, ag.Engine, ag.PermissionLevel)
-	cost, est := adapters.EstimateTokensFromText(introBody)
+	introBody := fmt.Sprintf("已接入「%s」（引擎：%s · 权限：%s），发送消息即可开始对话。", ag.DisplayName, ag.Engine, ag.PermissionLevel)
 	s.Messages = append(s.Messages, Message{
 		ID:             newID("msg"),
 		ConversationID: conv.ID,
-		SenderType:     "agent",
-		SenderID:       ag.ID,
-		SenderLabel:    ag.AttributionName(),
-		Kind:           "text",
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统提示",
+		Kind:           "system",
 		Body:           introBody,
 		Meta: &MessageMeta{
-			Engine:         ag.Engine,
-			ModelLabel:     ag.ModelLabel,
-			OwnerName:      owner.DisplayName,
-			TokenCost:      cost,
-			TokenEstimated: est,
-			ApprovalState:  "auto_intro",
-			TriggeredBy:    owner.ID,
+			Engine:          ag.Engine,
+			ModelLabel:      ag.ModelLabel,
+			OwnerName:       owner.DisplayName,
+			ApprovalState:   "auto_intro",
+			TriggeredBy:     owner.ID,
 			TriggeredByName: owner.DisplayName,
 		},
 		CreatedAt: now,
@@ -1597,6 +1594,118 @@ func (s *Store) SendAgentMessage(
 	}
 	_ = s.persistLocked(now)
 	return &msg, nil, nil
+}
+
+// SendFailedAgentMessage records a developer-edition-style retryable upstream failure bubble
+// without billing tokens.
+func (s *Store) SendFailedAgentMessage(
+	convID, agentID, triggeredByHumanID, triggerReason, replyToID, promptText, errReason string,
+	attempts, maxRetries int,
+	now time.Time,
+) (*Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv := s.Conversations[convID]
+	ag := s.Agents[agentID]
+	if conv == nil || ag == nil {
+		return nil, errors.New("会话或 Agent 不存在")
+	}
+	if maxRetries <= 0 {
+		maxRetries = 2
+	}
+	if attempts <= 0 {
+		attempts = 1
+	}
+	retriesUsed := attempts - 1
+	retryable := retriesUsed < maxRetries
+	cleanErr := strings.TrimSpace(errReason)
+	if cleanErr == "" {
+		cleanErr = "未知上游错误"
+	}
+	var body string
+	if retryable {
+		remaining := maxRetries - retriesUsed
+		body = fmt.Sprintf("请求上游模型失败（原因：%s）。当前可继续手动重试（剩余 %d/%d 次）。", cleanErr, remaining, maxRetries)
+	} else {
+		body = fmt.Sprintf("重试失败，已达最大重试次数（%d/%d）。错误原因：%s", retriesUsed, maxRetries, cleanErr)
+	}
+
+	trigName := ""
+	if trigAg := s.Agents[triggeredByHumanID]; trigAg != nil {
+		trigName = trigAg.AttributionName()
+	} else if h := s.Humans[triggeredByHumanID]; h != nil {
+		trigName = h.DisplayName
+	}
+
+	msg := Message{
+		ID:             newID("msg"),
+		ConversationID: convID,
+		SenderType:     "agent",
+		SenderID:       ag.ID,
+		SenderLabel:    ag.AttributionName(),
+		Kind:           "text",
+		Body:           body,
+		ReplyToID:      replyToID,
+		Meta: &MessageMeta{
+			Engine:          ag.Engine,
+			ModelLabel:      ag.ModelLabel,
+			OwnerName:       ag.OwnerDisplayName,
+			ApprovalState:   string(ag.ApprovalMode),
+			TriggeredBy:     triggeredByHumanID,
+			TriggeredByName: trigName,
+			TriggerReason:   triggerReason,
+			Mode:            "error",
+			Failed:          true,
+			ErrorReason:     cleanErr,
+			Retryable:       retryable,
+			Attempts:        attempts,
+			MaxRetries:      maxRetries,
+			RetryPrompt:     promptText,
+		},
+		CreatedAt: now,
+	}
+	s.Messages = append(s.Messages, msg)
+	s.appendAuditLocked(ag.ID, ag.OwnerHumanID, "agent_reply_error", cleanErr, now)
+	_ = s.persistLocked(now)
+	return &msg, nil
+}
+
+// PrepareRetryMessage validates and consumes one retry attempt on a failed agent message.
+func (s *Store) PrepareRetryMessage(convID, messageID string) (agentID, triggeredByID, reason, prompt, replyToID string, nextAttempt, maxRetries int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Messages {
+		m := &s.Messages[i]
+		if m.ConversationID == convID && m.ID == messageID {
+			if m.Meta == nil || !m.Meta.Failed || !m.Meta.Retryable {
+				return "", "", "", "", "", 0, 0, errors.New("该消息当前不可重试")
+			}
+			maxR := m.Meta.MaxRetries
+			if maxR <= 0 {
+				maxR = 2
+			}
+			att := m.Meta.Attempts
+			if att <= 0 {
+				att = 1
+			}
+			if att > maxR {
+				return "", "", "", "", "", 0, 0, fmt.Errorf("已达最大重试次数（%d/%d）", att-1, maxR)
+			}
+			m.Meta.Retryable = false
+			pr := strings.TrimSpace(m.Meta.RetryPrompt)
+			if pr == "" && m.ReplyToID != "" {
+				for _, prev := range s.Messages {
+					if prev.ID == m.ReplyToID {
+						pr = prev.Body
+						break
+					}
+				}
+			}
+			_ = s.persistLocked(time.Now().UTC())
+			return m.SenderID, m.Meta.TriggeredBy, m.Meta.TriggerReason, pr, m.ReplyToID, att + 1, maxR, nil
+		}
+	}
+	return "", "", "", "", "", 0, 0, errors.New("未找到需要重试的消息")
 }
 
 func (s *Store) convHasExternalHumanLocked(conv *Conversation, ownerHumanID string) bool {

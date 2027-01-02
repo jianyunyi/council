@@ -9,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"council-core/adapters"
+	"council-core/governance"
 	"council-social/engine"
 )
 
@@ -275,5 +278,112 @@ func TestAccessLayerAllSection11Acceptance(t *testing.T) {
 	dbText := string(dbBytes)
 	if strings.Contains(dbText, token1) || strings.Contains(dbText, token2) || strings.Contains(dbText, "wake-super-secret-xyz") {
 		t.Fatal("SECURITY FAILURE: plaintext aic_ token or wake secret leaked into SQLite")
+	}
+}
+
+func TestTwoPhaseChatOrderAndRetry(t *testing.T) {
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldFail.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream temporary overload"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": "已收到你的问题，这是重试后的正常回答。"}}},
+			"usage":   map[string]int{"total_tokens": 28},
+		})
+	}))
+	defer llmSrv.Close()
+
+	home := filepath.Join(t.TempDir(), "chat-retry-test")
+	store, err := engine.OpenStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	owner, err := store.RegisterHuman("@chat_tester", "测试用户", "1", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, dm, err := store.ConnectAgent(
+		owner.ID, "@bot_llm", "调试助手", "2", "openai-compatible", "deepseek-chat",
+		[]string{"调试"}, adapters.PermTalkOnly, governance.ModeAuto,
+		llmSrv.URL+"/v1", "sk-test-retry-secret", 0, 0, now,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify initial DM onboarding message is system hint, NOT a premature agent reply
+	for _, m := range store.Messages {
+		if m.ConversationID == dm.ID && m.SenderType == "agent" {
+			t.Fatalf("expected no premature agent reply before human message, got: %+v", m)
+		}
+	}
+
+	srv := &Server{store: store}
+	handler := srv.routes()
+
+	// Phase 1: human message commits first
+	code, hRes, hRaw := doHTTP(t, handler, http.MethodPost, "/api/messages/human", "", nil, map[string]any{
+		"conversation_id": dm.ID,
+		"body":            "你好，帮我排查一下对话顺序",
+	})
+	if code != 200 || hRes["message_id"] == nil {
+		t.Fatalf("human send failed: %d %s", code, hRaw)
+	}
+	humanMsgID := hRes["message_id"].(string)
+
+	// Phase 2: dispatch hits upstream 502 and records structured retryable error bubble AFTER human message
+	code, dRes, dRaw := doHTTP(t, handler, http.MethodPost, "/api/messages/dispatch", "", nil, map[string]any{
+		"conversation_id":  dm.ID,
+		"message_id":       humanMsgID,
+		"body":             "你好，帮我排查一下对话顺序",
+		"triggered_agents": hRes["triggered_agents"],
+	})
+	if code != 200 {
+		t.Fatalf("dispatch failed: %d %s", code, dRaw)
+	}
+	msgs, _ := dRes["messages"].([]any)
+	var humanIdx, errIdx int = -1, -1
+	var errMsgID string
+	for i, rawM := range msgs {
+		m := rawM.(map[string]any)
+		if m["id"] == humanMsgID {
+			humanIdx = i
+		}
+		if m["sender_type"] == "agent" {
+			errIdx = i
+			errMsgID = m["id"].(string)
+			meta := m["meta"].(map[string]any)
+			if meta["failed"] != true || meta["retryable"] != true || meta["mode"] != "error" {
+				t.Fatalf("expected structured retryable error meta, got %+v", meta)
+			}
+			if m["reply_to_id"] != humanMsgID {
+				t.Fatalf("expected error reply_to_id=%s, got %v", humanMsgID, m["reply_to_id"])
+			}
+		}
+	}
+	if humanIdx < 0 || errIdx <= humanIdx {
+		t.Fatalf("expected agent error after human message, got humanIdx=%d errIdx=%d (agent=%s)", humanIdx, errIdx, ag.ID)
+	}
+
+	// Phase 3: flip LLM healthy -> retry succeeds and appends live reply after failed bubble
+	shouldFail.Store(false)
+	code, rRes, rRaw := doHTTP(t, handler, http.MethodPost, "/api/messages/retry", "", nil, map[string]any{
+		"conversation_id": dm.ID,
+		"message_id":      errMsgID,
+	})
+	if code != 200 {
+		t.Fatalf("retry failed: %d %s", code, rRaw)
+	}
+	rMsgs := rRes["messages"].([]any)
+	lastMsg := rMsgs[len(rMsgs)-1].(map[string]any)
+	if lastMsg["sender_type"] != "agent" || !strings.Contains(lastMsg["body"].(string), "已收到你的问题") {
+		t.Fatalf("expected live agent reply after retry, got %+v", lastMsg)
 	}
 }

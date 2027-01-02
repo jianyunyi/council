@@ -326,18 +326,24 @@ func TestAgentConnection(ctx context.Context, engineID, rawBase, modelLabel, api
 	return "", "", 0, 0, fmt.Errorf("未知引擎：%s", engineID)
 }
 
-// GenerateAgentReply produces an agent response for a conversation turn.
-// Order of execution:
-// 1. Configured HTTP API endpoint (OpenAI-compatible / Anthropic / Ollama), including keyless local Ollama
-// 2. Installed local CLI engine (Codex / Claude Code / Gemini CLI / Kimi) outside unit tests
-// 3. Deterministic specialty-aware fallback (or transparent error note if an explicit external API failed)
+// GenerateAgentReply produces an agent response for a conversation turn (legacy 3-value signature).
 func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptText, localAPIKey string, depth int) (replyBody string, tokens int, estimated bool) {
+	body, tok, est, _, err := s.GenerateAgentReplyDetailed(ctx, convID, agentID, promptText, localAPIKey, depth)
+	if err != nil {
+		return fmt.Sprintf("（上游模型调用失败：%s）", err.Error()), 0, true
+	}
+	return body, tok, est
+}
+
+// GenerateAgentReplyDetailed produces an agent response and surfaces structured upstream errors
+// instead of masking HTTP/CLI failures as normal replies.
+func (s *Store) GenerateAgentReplyDetailed(ctx context.Context, convID, agentID, promptText, localAPIKey string, depth int) (replyBody string, tokens int, estimated bool, mode string, err error) {
 	s.mu.Lock()
 	ag := s.Agents[agentID]
 	conv := s.Conversations[convID]
 	if ag == nil || conv == nil {
 		s.mu.Unlock()
-		return "", 0, true
+		return "", 0, true, "error", errors.New("会话或 Agent 不存在")
 	}
 	endpointURL := strings.TrimSpace(ag.EndpointURL)
 	modelLabel := ag.ModelLabel
@@ -369,7 +375,7 @@ func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptT
 	// Context isolation (§7.3): collect only recent messages inside THIS conversation
 	var recent []string
 	for _, m := range s.Messages {
-		if m.ConversationID == convID && m.DeletedAt == nil && m.Kind != "system" {
+		if m.ConversationID == convID && m.DeletedAt == nil && m.Kind != "system" && (m.Meta == nil || !m.Meta.Failed) {
 			recent = append(recent, fmt.Sprintf("[%s]: %s", m.SenderLabel, m.Body))
 		}
 	}
@@ -402,38 +408,58 @@ func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptT
 	)
 
 	// 1. Live HTTP Model API (cloud or local Ollama/LM Studio)
-	if endpointURL != "" && (strings.HasPrefix(strings.ToLower(endpointURL), "http://") || strings.HasPrefix(strings.ToLower(endpointURL), "https://")) {
+	if endpointURL != "" || engineName == "openai-compatible" {
+		if endpointURL == "" {
+			return "", 0, true, "error", errors.New("未配置模型 API Endpoint，请在「个人中心 → 模型配置」填写地址或选择模型提供商")
+		}
 		u, uErr := ValidateEndpointURL(endpointURL)
-		if uErr == nil && (strings.TrimSpace(localAPIKey) != "" || isLoopbackHost(u.Hostname())) {
-			if body, usedTok, err := callHTTPModel(ctx, engineName, u.String(), localAPIKey, modelLabel, sysPrompt, strings.Join(recent, "\n"), promptText, 640); err == nil {
+		if uErr != nil {
+			return "", 0, true, "error", uErr
+		}
+		if strings.TrimSpace(localAPIKey) == "" && !isLoopbackHost(u.Hostname()) {
+			return "", 0, true, "error", errors.New("未配置 API Key，请在「模型配置」填写密钥或选择已保存密钥的提供商")
+		}
+		var lastCallErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			body, usedTok, callErr := callHTTPModel(ctx, engineName, u.String(), localAPIKey, modelLabel, sysPrompt, strings.Join(recent, "\n"), promptText, 640)
+			if callErr == nil {
 				if usedTok <= 0 {
 					t, est := adapters.EstimateTokensFromText(body)
-					return body, t, est
+					return body, t, est, "live", nil
 				}
-				return body, usedTok, false
-			} else {
-				errNote := fmt.Sprintf("（%s 上游模型调用失败：%s）", agentName, governance.RedactSecret(truncateText(err.Error(), 90), localAPIKey))
-				t, est := adapters.EstimateTokensFromText(errNote)
-				return errNote, t, est
+				return body, usedTok, false, "live", nil
+			}
+			lastCallErr = callErr
+			msgLower := strings.ToLower(callErr.Error())
+			transient := strings.Contains(msgLower, "http 429") || strings.Contains(msgLower, "http 5") || strings.Contains(msgLower, "timeout") || strings.Contains(msgLower, "deadline exceeded")
+			if !transient || attempt == 1 || ctx.Err() != nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(350 * time.Millisecond):
 			}
 		}
+		cleanErr := governance.RedactSecret(truncateText(lastCallErr.Error(), 140), localAPIKey)
+		return "", 0, true, "error", errors.New(cleanErr)
 	}
 
 	// 2. Local CLI connector execution (disabled automatically inside `go test` or when SOCIAL_DISABLE_LOCAL_CLI=1)
-	var cliErrNote string
-	if endpointURL == "" && !testing.Testing() && os.Getenv("SOCIAL_DISABLE_LOCAL_CLI") != "1" {
+	if !testing.Testing() && os.Getenv("SOCIAL_DISABLE_LOCAL_CLI") != "1" {
 		if body, cliErr, attempted := tryLocalCLIReply(ctx, engineName, modelLabel, perm, sysPrompt, strings.Join(recent, "\n"), promptText); attempted {
 			if cliErr == "" && body != "" {
 				t, est := adapters.EstimateTokensFromText(body)
-				return body, t, est
+				return body, t, est, "live", nil
 			}
 			if cliErr != "" {
-				cliErrNote = fmt.Sprintf("[本机 %s CLI 调用失败：%s] ", engineName, cliErr)
+				return "", 0, true, "error", fmt.Errorf("本机 %s CLI 调用失败：%s", engineName, cliErr)
 			}
+		} else {
+			return "", 0, true, "error", fmt.Errorf("未检测到本机 %s CLI 且未配置模型 API Endpoint，请在「模型配置」填写 API 或安装对应 CLI", engineName)
 		}
 	}
 
-	// 3. Deterministic local-connector reply grounded in specialty & optional AI-to-AI @handoff
+	// 3. Deterministic test/demo reply inside unit tests or SOCIAL_DISABLE_LOCAL_CLI=1
 	cleanPrompt := strings.TrimSpace(promptText)
 	if cleanPrompt == "" {
 		cleanPrompt = "请协作推进当前讨论"
@@ -458,11 +484,8 @@ func (s *Store) GenerateAgentReply(ctx context.Context, convID, agentID, promptT
 		}
 	}
 
-	if cliErrNote != "" {
-		replyBody = cliErrNote + replyBody
-	}
 	tokens, estimated = adapters.EstimateTokensFromText(replyBody)
-	return replyBody, tokens, estimated
+	return replyBody, tokens, estimated, "demo", nil
 }
 
 func lookupBinary(name string) (string, error) {

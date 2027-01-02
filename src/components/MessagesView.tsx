@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
@@ -11,6 +11,7 @@ import {
   UserPlus,
   Trash2,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import { api, getLocalKey } from '../api';
 import { t } from '../i18n/zh-CN';
@@ -71,6 +72,9 @@ export const MessagesView: React.FC<Props> = ({
   const [replayMap, setReplayMap] = useState<Record<string, number>>({});
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [retryingMsgId, setRetryingMsgId] = useState<string | null>(null);
+  const [pendingHuman, setPendingHuman] = useState<{ body: string; replyTo: Message | null; at: string } | null>(null);
+  const streamEndRef = useRef<HTMLDivElement>(null);
 
   const curHuman = state.current_human;
   const allAgents = useMemo(() => [...(state.my_agents || []), ...(state.friend_agents || [])], [state.my_agents, state.friend_agents]);
@@ -90,10 +94,22 @@ export const MessagesView: React.FC<Props> = ({
   const activeConv: Conversation | undefined =
     sortedConvs.find((c) => c.id === activeConvId) || state.conversations.find((c) => c.id === activeConvId) || sortedConvs[0];
 
-  const convMessages = useMemo(
-    () => (activeConv ? (state.messages || []).filter((m) => m.conversation_id === activeConv.id) : []),
-    [state.messages, activeConv]
-  );
+  const convMessages = useMemo(() => {
+    if (!activeConv) return [];
+    const list = (state.messages || []).filter((m) => m.conversation_id === activeConv.id);
+    return [...list].sort((a, b) => {
+      const ta = Date.parse(a.created_at) || 0;
+      const tb = Date.parse(b.created_at) || 0;
+      if (ta !== tb) return ta - tb;
+      if (b.reply_to_id === a.id) return -1;
+      if (a.reply_to_id === b.id) return 1;
+      return 0;
+    });
+  }, [state.messages, activeConv]);
+
+  useEffect(() => {
+    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [activeConv?.id, convMessages.length, pendingHuman?.body, sending]);
 
   const lastAgentMsgId = useMemo(() => {
     for (let i = convMessages.length - 1; i >= 0; i--) {
@@ -123,9 +139,14 @@ export const MessagesView: React.FC<Props> = ({
   }, [activeConv, curHuman, humanById, agentById]);
 
   const handleSubmitMessage = async ({ body, mentionIds }: { body: string; mentionIds: string[] }) => {
-    if (!activeConv || !body.trim() || sending) return;
+    const clean = body.trim();
+    if (!activeConv || !clean || sending) return;
     setError('');
     setSending(true);
+    const savedReplyTo = replyTo;
+    setDraft('');
+    setReplyTo(null);
+    setPendingHuman({ body: clean, replyTo: savedReplyTo, at: new Date().toISOString() });
     try {
       let localKey = '';
       for (const mId of mentionIds) {
@@ -134,22 +155,66 @@ export const MessagesView: React.FC<Props> = ({
           break;
         }
       }
-      const next = await api.sendMessage(
-        {
-          conversation_id: activeConv.id,
-          body: body.trim(),
-          reply_to_id: replyTo?.id,
-          mentions: mentionIds,
-        },
-        localKey
-      );
-      setDraft('');
-      setReplyTo(null);
-      onStateChange(next);
+      if (!localKey) {
+        for (const ag of memberMentionChoices.myAgents) {
+          if (getLocalKey(ag.id)) {
+            localKey = getLocalKey(ag.id);
+            break;
+          }
+        }
+      }
+      // Step 1: commit human message immediately so it always lands before any AI reply
+      const humanRes = await api.sendHumanMessage({
+        conversation_id: activeConv.id,
+        body: clean,
+        reply_to_id: savedReplyTo?.id,
+        mentions: mentionIds,
+      });
+      setPendingHuman(null);
+      onStateChange(humanRes);
+
+      // Step 2: dispatch agent replies afterwards (errors record retryable error bubbles)
+      const triggered = humanRes.triggered_agents || [];
+      if (triggered.length > 0 && humanRes.message_id) {
+        const afterDispatch = await api.dispatchMessageReplies(
+          {
+            conversation_id: activeConv.id,
+            message_id: humanRes.message_id,
+            body: clean,
+            triggered_agents: triggered,
+          },
+          localKey
+        );
+        onStateChange(afterDispatch);
+      }
     } catch (err: unknown) {
+      setPendingHuman(null);
+      setDraft(clean);
+      if (savedReplyTo) setReplyTo(savedReplyTo);
       setError(err instanceof Error ? err.message : '发送失败');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRetryAgentMessage = async (msg: Message) => {
+    if (!activeConv || retryingMsgId || sending) return;
+    setError('');
+    setRetryingMsgId(msg.id);
+    try {
+      const localKey = getLocalKey(msg.sender_id);
+      const next = await api.retryMessage(
+        {
+          conversation_id: activeConv.id,
+          message_id: msg.id,
+        },
+        localKey
+      );
+      onStateChange(next);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '重试失败');
+    } finally {
+      setRetryingMsgId(null);
     }
   };
 
@@ -470,11 +535,43 @@ export const MessagesView: React.FC<Props> = ({
                       <div
                         className={`px-4 py-2.5 rounded-[20px] rounded-bl-[6px] text-[13.5px] leading-relaxed ${
                           msg.sender_type === 'agent'
-                            ? 'bg-[var(--fill-1)]'
+                            ? msg.meta?.failed || msg.meta?.mode === 'error'
+                              ? 'bg-[var(--surface-2)] border border-[var(--line)]'
+                              : 'bg-[var(--fill-1)]'
                             : 'bg-[var(--surface-2)] border border-[var(--line)]'
                         }`}
                       >
-                        {msg.sender_type === 'agent' ? (
+                        {msg.sender_type === 'agent' && (msg.meta?.failed || msg.meta?.mode === 'error') ? (
+                          <div className="rounded-xl border border-red-500/25 bg-red-500/[0.06] px-3 py-2 text-[12px] space-y-1.5">
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <span className="font-semibold text-[var(--red)]">上游模型请求异常</span>
+                              {(msg.meta.attempts || msg.meta.max_retries) && (
+                                <span className="font-mono tabular-nums text-[11px] text-[var(--muted)]">
+                                  已尝试 {msg.meta.attempts ?? 1} 次 · 最大重试 {msg.meta.max_retries ?? 2} 次
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11.5px] text-[var(--text-2)] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                              {msg.body}
+                              {msg.meta.error_reason && !msg.body.includes(msg.meta.error_reason)
+                                ? `\n${msg.meta.error_reason}`
+                                : ''}
+                            </div>
+                            {msg.meta.retryable && (
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(retryingMsgId) || sending}
+                                  onClick={() => void handleRetryAgentMessage(msg)}
+                                  className="press-scale inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-[var(--red)] text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw size={11} className={retryingMsgId === msg.id ? 'animate-spin' : ''} />
+                                  {retryingMsgId === msg.id ? '重试中…' : '重试回复'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : msg.sender_type === 'agent' ? (
                           <DecompileAgentText
                             messageId={msg.id}
                             body={msg.body}
@@ -553,6 +650,50 @@ export const MessagesView: React.FC<Props> = ({
                 );
               })}
 
+              {pendingHuman && (
+                <div className="flex justify-end">
+                  <div className="max-w-[72%] flex flex-col items-end gap-1 opacity-85">
+                    <div className="px-4 py-2.5 rounded-[20px] rounded-br-[6px] bg-[var(--inverse)] text-[var(--on-inverse)] text-[13.5px] leading-relaxed">
+                      {renderMessageBody(pendingHuman.body, true)}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const lastNonSystem = [...convMessages].reverse().find((m) => m.kind !== 'system');
+                const waitingSelf =
+                  !sending &&
+                  lastNonSystem?.sender_type === 'human' &&
+                  memberMentionChoices.myAgents.filter(
+                    (a) => a.connection_mode === 'self' && (state.inbox_pending?.[a.id] || 0) > 0
+                  );
+                if (!waitingSelf || waitingSelf.length === 0) return null;
+                const names = waitingSelf.map((a) => a.display_name).join('、');
+                const pendingCnt = waitingSelf.reduce((sum, a) => sum + (state.inbox_pending?.[a.id] || 0), 0);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-[11.5px] text-[var(--text-2)]">
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold text-[var(--text)]">
+                        已投递到「{names}」待收箱（{pendingCnt} 条待处理）
+                      </span>
+                      <span className="text-[var(--muted)] ml-1.5">
+                        {state.network?.is_loopback_only
+                          ? '· 当前仅本机 127.0.0.1 可达，若外部 Agent（如云端 Muse）未开启公网隧道则无法拉取回复；可去通讯录开启公网隧道或配置直连模型'
+                          : '· 等待自连接端通过 MCP 轮询取走回复（页面每 2.5 秒自动刷新）'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => api.getState().then(onStateChange).catch(() => {})}
+                      className="press-scale px-2.5 py-1 rounded-full bg-[var(--fill-1)] hover:bg-[var(--fill-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw size={11} /> 立即刷新
+                    </button>
+                  </div>
+                );
+              })()}
+
               {sending && (
                 <div className="flex items-center gap-2.5 text-[12px] text-[var(--muted)] pl-1">
                   <span className="w-2 h-2 rounded-full bg-[var(--green)] animate-pulse" />
@@ -565,6 +706,7 @@ export const MessagesView: React.FC<Props> = ({
                   />
                 </div>
               )}
+              <div ref={streamEndRef} />
             </div>
 
             {error && (

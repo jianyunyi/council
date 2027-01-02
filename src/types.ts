@@ -92,6 +92,13 @@ export interface MessageMeta {
   model_label?: string;
   owner_name?: string;
   council_id?: string;
+  mode?: 'live' | 'error' | 'demo';
+  failed?: boolean;
+  error_reason?: string;
+  retryable?: boolean;
+  attempts?: number;
+  max_retries?: number;
+  retry_prompt?: string;
 }
 
 export interface Message {

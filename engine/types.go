@@ -153,6 +153,13 @@ type MessageMeta struct {
 	ModelLabel      string   `json:"model_label,omitempty"`
 	OwnerName       string   `json:"owner_name,omitempty"`
 	CouncilID       string   `json:"council_id,omitempty"`
+	Mode            string   `json:"mode,omitempty"` // "live" | "error" | "demo"
+	Failed          bool     `json:"failed,omitempty"`
+	ErrorReason     string   `json:"error_reason,omitempty"`
+	Retryable       bool     `json:"retryable,omitempty"`
+	Attempts        int      `json:"attempts,omitempty"`
+	MaxRetries      int      `json:"max_retries,omitempty"`
+	RetryPrompt     string   `json:"retry_prompt,omitempty"`
 }
 
 type Message struct {

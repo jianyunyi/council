@@ -488,22 +488,19 @@ func (s *Store) ensureAgentDMAndIntroLocked(ag *Agent, now time.Time) {
 		CreatedAt: now,
 	}
 	s.Conversations[conv.ID] = conv
-	introBody := fmt.Sprintf("你好 %s！我是刚完成自连接配对的「%s」（平台：%s），已随时待命并受你监督。", ag.OwnerDisplayName, ag.DisplayName, ag.Platform)
-	cost, est := adapters.EstimateTokensFromText(introBody)
+	introBody := fmt.Sprintf("已完成「%s」（平台：%s）自连接配对，发送消息即可开始对话。", ag.DisplayName, ag.Platform)
 	s.Messages = append(s.Messages, Message{
 		ID:             newID("msg"),
 		ConversationID: conv.ID,
-		SenderType:     "agent",
-		SenderID:       ag.ID,
-		SenderLabel:    ag.AttributionName(),
-		Kind:           "text",
+		SenderType:     "system",
+		SenderID:       "system",
+		SenderLabel:    "系统提示",
+		Kind:           "system",
 		Body:           introBody,
 		Meta: &MessageMeta{
 			Engine:          ag.Engine,
 			ModelLabel:      ag.ModelLabel,
 			OwnerName:       ag.OwnerDisplayName,
-			TokenCost:       cost,
-			TokenEstimated:  est,
 			ApprovalState:   "owner_confirmed",
 			TriggeredBy:     ag.OwnerHumanID,
 			TriggeredByName: ag.OwnerDisplayName,

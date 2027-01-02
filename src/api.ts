@@ -230,6 +230,29 @@ export const api = {
       headers: localKey ? { 'X-Local-Agent-Key': localKey } : undefined,
       body: JSON.stringify(body),
     }),
+  sendHumanMessage: (body: { conversation_id: string; body: string; reply_to_id?: string; mentions?: string[] }) =>
+    req<SocialState & { message_id?: string; triggered_agents?: string[] }>('/api/messages/human', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  dispatchMessageReplies: (
+    body: { conversation_id: string; message_id: string; body: string; triggered_agents: string[] },
+    localKey?: string
+  ) =>
+    req<SocialState>('/api/messages/dispatch', {
+      method: 'POST',
+      headers: localKey ? { 'X-Local-Agent-Key': localKey } : undefined,
+      body: JSON.stringify(body),
+    }),
+  retryMessage: (
+    body: { conversation_id: string; message_id: string },
+    localKey?: string
+  ) =>
+    req<SocialState>('/api/messages/retry', {
+      method: 'POST',
+      headers: localKey ? { 'X-Local-Agent-Key': localKey } : undefined,
+      body: JSON.stringify(body),
+    }),
 
   resolveApproval: (approval_id: string, approve: boolean, edited_summary = '') =>
     req<SocialState>('/api/approvals/resolve', { method: 'POST', body: JSON.stringify({ approval_id, approve, edited_summary }) }),

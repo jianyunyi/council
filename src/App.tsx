@@ -56,6 +56,24 @@ export const App: React.FC = () => {
     refreshState();
   }, []);
 
+  // Poll live state silently so self-connected MCP/HTTP agent replies appear automatically
+  useEffect(() => {
+    if (!state?.current_human) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      api
+        .getState()
+        .then((next) => {
+          setState(next);
+          if (next.conversations?.length > 0) {
+            setActiveConvId((prev) => prev || next.conversations[0].id);
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [Boolean(state?.current_human)]);
+
   if (loading) {
     return (
       <div className="h-screen flex flex-col bg-[var(--stage)] text-[var(--text)] overflow-hidden">
