@@ -718,13 +718,31 @@ export const MessagesView: React.FC<Props> = ({
             {/* Composer or Supervisor Interject Bar */}
             {activeConv.type === 'dm_agent_agent' ? (
               <div className="px-6 pb-4 pt-2 border-t border-[var(--line)]">
-                <div className="flex items-center gap-2">
-                  <input
-                    value={interjectText}
-                    onChange={(e) => setInterjectText(e.target.value)}
-                    placeholder="主人插话：直接向双方 Agent 发送纠偏指令…"
-                    className="flex-1 h-10 px-4 rounded-full bg-[var(--fill-1)] text-[13px] outline-none"
-                  />
+                <div className="flex items-center gap-2 rounded-[18px] bg-[var(--surface)] border border-[var(--line)] px-3.5 py-2 focus-within:border-[var(--text)]/45 transition-colors">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      value={interjectText}
+                      onChange={(e) => setInterjectText(e.target.value)}
+                      aria-label="主人插话：直接向双方 Agent 发送纠偏指令"
+                      className="peer w-full h-7 bg-transparent font-mono tracking-[-0.01em] text-[13.5px] text-[var(--text)] outline-none"
+                    />
+                    {!interjectText && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none select-none absolute inset-0 flex items-center peer-focus:opacity-45 transition-opacity truncate"
+                      >
+                        <ScrambleText
+                          phrases={[
+                            '主人插话：直接向双方 Agent 发送纠偏指令…',
+                            '输入纠偏意见即可介入双 Agent 对话…',
+                          ]}
+                          settledClassName="text-[var(--text-2)]"
+                          dimClassName="text-[var(--muted)] opacity-60"
+                          className="text-[13.5px]"
+                        />
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={async () => {
@@ -733,7 +751,7 @@ export const MessagesView: React.FC<Props> = ({
                       setInterjectText('');
                       onStateChange(next);
                     }}
-                    className="h-10 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12.5px] font-semibold cursor-pointer"
+                    className="press-scale h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold cursor-pointer shrink-0"
                   >
                     发送主人插话
                   </button>

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUp, AtSign } from 'lucide-react';
 import type { Agent, Human } from '../types';
 import { AvatarOrb } from './AvatarOrb';
+import { ScrambleText } from './ScrambleText';
 
 export interface MentionOption {
   id: string;
@@ -174,6 +175,9 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
   const [trigger, setTrigger] = useState<ActiveTrigger | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [scrambleKey, setScrambleKey] = useState(0);
   const [highlightRect, setHighlightRect] = useState<HighlightRect | null>(null);
   const [activeFriendCostWarning, setActiveFriendCostWarning] = useState<string>('');
   const [popoverPos, setPopoverPos] = useState<PopoverPos>({
@@ -419,6 +423,7 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
     setTrigger(null);
     setHighlightRect(null);
     setManualOpen(false);
+    setScrambleKey((k) => k + 1);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -455,12 +460,31 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
   };
 
   const canSend = value.trim().length > 0 && !sending;
+  const showScrambleOverlay = value.length === 0 && !composing;
+  const scramblePhrases = useMemo(
+    () => [
+      placeholder,
+      '输入 @ 点名特定成员或 AI 搭子协作…',
+      'Enter 发送消息，Shift + Enter 换行…',
+    ],
+    [placeholder]
+  );
 
   return (
     <form
       ref={cardRef}
       onSubmit={handleSubmit}
-      className="relative rounded-[22px] bg-[var(--surface-2)] border border-[var(--line)] px-3.5 py-2.5 focus-within:border-[var(--text)]/40 transition-colors"
+      onPointerEnter={() => {
+        if (value.length === 0 && !focused) {
+          setScrambleKey((k) => k + 1);
+        }
+      }}
+      onClick={(e) => {
+        if (e.target === cardRef.current) {
+          editorRef.current?.focus();
+        }
+      }}
+      className="relative rounded-[18px] bg-[var(--surface)] border border-[var(--line)] px-3.5 py-2.5 focus-within:border-[var(--text)]/45 transition-colors"
     >
       {replyBanner}
 
@@ -620,30 +644,57 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
           <AtSign size={15} />
         </button>
 
-        <div
-          ref={editorRef}
-          contentEditable
-          suppressContentEditableWarning
-          role="textbox"
-          aria-multiline="true"
-          data-placeholder={placeholder}
-          onInput={() => {
-            syncTriggerFromCaret();
-            if (!isComposingRef.current) emitEditor();
-          }}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-            emitEditor();
-            syncTriggerFromCaret();
-          }}
-          onKeyDown={handleKeyDown}
-          onKeyUp={() => syncTriggerFromCaret()}
-          onClick={() => syncTriggerFromCaret()}
-          className="mention-editor relative z-10 flex-1 min-h-[24px] max-h-32 overflow-y-auto bg-transparent text-[13.5px] leading-[1.55] text-[var(--text)] focus:outline-none break-words py-1"
-        />
+        <div className="relative flex-1 min-w-0">
+          {showScrambleOverlay && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none select-none absolute inset-x-0 top-0 py-1 text-[13.5px] leading-[1.45] truncate transition-opacity duration-150 ${
+                focused ? 'opacity-45' : 'opacity-95'
+              }`}
+            >
+              <ScrambleText
+                phrases={scramblePhrases}
+                settledClassName="text-[var(--text-2)]"
+                dimClassName="text-[var(--muted)] opacity-60"
+                showCaret={!focused}
+                cycle={!focused}
+                flickerMs={55}
+                holdMs={2600}
+                triggerKey={scrambleKey}
+              />
+            </div>
+          )}
+
+          <div
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            role="textbox"
+            aria-multiline="true"
+            aria-label={placeholder}
+            aria-placeholder={placeholder}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onInput={() => {
+              syncTriggerFromCaret();
+              if (!isComposingRef.current) emitEditor();
+            }}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+              setComposing(true);
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+              setComposing(false);
+              emitEditor();
+              syncTriggerFromCaret();
+            }}
+            onKeyDown={handleKeyDown}
+            onKeyUp={() => syncTriggerFromCaret()}
+            onClick={() => syncTriggerFromCaret()}
+            className="mention-editor relative z-10 w-full min-h-[24px] max-h-32 overflow-y-auto bg-transparent font-mono tracking-[-0.01em] text-[13.5px] leading-[1.45] text-[var(--text)] focus:outline-none break-words py-1"
+          />
+        </div>
 
         <button
           type="submit"

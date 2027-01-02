@@ -5,10 +5,13 @@ interface ScrambleTextProps {
   holdMs?: number;
   flickerMs?: number;
   className?: string;
+  settledClassName?: string;
+  dimClassName?: string;
   showCaret?: boolean;
   cycle?: boolean;
   charStepMs?: number;
   jitterMs?: number;
+  triggerKey?: number | string;
 }
 
 const GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#%&*+=/<>';
@@ -24,19 +27,26 @@ interface CellState {
 
 export const ScrambleText: React.FC<ScrambleTextProps> = ({
   phrases,
-  holdMs = 2400,
-  flickerMs = 50,
+  holdMs = 2600,
+  flickerMs = 55,
   className = '',
+  settledClassName = 'text-[var(--text)]',
+  dimClassName = 'text-[var(--muted)] opacity-75',
   showCaret = true,
   cycle = true,
-  charStepMs = 24,
-  jitterMs = 140,
+  charStepMs = 35,
+  jitterMs = 240,
+  triggerKey,
 }) => {
   const containerRef = useRef<HTMLSpanElement>(null);
   const phrasesRef = useRef<string[]>(phrases);
   const showCaretRef = useRef<boolean>(showCaret);
+  const settledClassRef = useRef<string>(settledClassName);
+  const dimClassRef = useRef<string>(dimClassName);
   phrasesRef.current = phrases;
   showCaretRef.current = showCaret;
+  settledClassRef.current = settledClassName;
+  dimClassRef.current = dimClassName;
 
   useEffect(() => {
     const line = containerRef.current;
@@ -47,7 +57,7 @@ export const ScrambleText: React.FC<ScrambleTextProps> = ({
     const caret = document.createElement('span');
     caret.setAttribute('aria-hidden', 'true');
     caret.className =
-      'inline-block w-[0.52em] h-[1.06em] ml-[0.12em] align-[-0.16em] rounded-[2px] bg-[var(--text)]';
+      'inline-block w-[0.56em] h-[1.08em] ml-[0.1em] align-[-0.18em] rounded-[2px] bg-[var(--inverse)]';
     caret.style.display = showCaretRef.current ? 'inline-block' : 'none';
     line.appendChild(caret);
 
@@ -70,7 +80,7 @@ export const ScrambleText: React.FC<ScrambleTextProps> = ({
         for (let i = 0; i < text.length; i++) {
           const el = document.createElement('span');
           el.textContent = text[i];
-          el.className = 'text-[var(--text)]';
+          el.className = settledClassRef.current;
           line.insertBefore(el, caret);
           cells.push({ el, to: text[i], at: clock, tick: clock, done: true });
         }
@@ -84,17 +94,17 @@ export const ScrambleText: React.FC<ScrambleTextProps> = ({
       while (cells.length < n) {
         const el = document.createElement('span');
         el.setAttribute('aria-hidden', 'true');
-        el.className = 'text-[var(--muted)]';
+        el.className = dimClassRef.current;
         line.insertBefore(el, caret);
         cells.push({ el, to: '', at: 0, tick: 0, done: false });
       }
 
       cells.forEach((c, i) => {
         c.to = text[i] ?? '';
-        c.at = clock + 60 + i * charStepMs + Math.random() * jitterMs;
+        c.at = clock + 120 + i * charStepMs + Math.random() * jitterMs;
         c.tick = 0;
         c.done = false;
-        c.el.className = 'text-[var(--muted)]';
+        c.el.className = dimClassRef.current;
       });
 
       running = true;
@@ -144,13 +154,13 @@ export const ScrambleText: React.FC<ScrambleTextProps> = ({
               c.el.remove();
             } else {
               c.el.textContent = c.to;
-              c.el.className = 'text-[var(--text)]';
+              c.el.className = settledClassRef.current;
             }
           } else {
             left++;
             if (c.to === ' ') {
               c.el.textContent = ' ';
-              c.el.className = 'text-[var(--text)]';
+              c.el.className = settledClassRef.current;
             } else if (clock >= c.tick) {
               c.el.textContent = randomGlyph();
               c.tick = clock + flickerMs;
@@ -188,7 +198,7 @@ export const ScrambleText: React.FC<ScrambleTextProps> = ({
       if (raf) cancelAnimationFrame(raf);
       line.removeEventListener('pointerenter', onEnter);
     };
-  }, [phrases.join('\u0000'), holdMs, flickerMs, cycle, charStepMs, jitterMs]);
+  }, [phrases.join('\u0000'), holdMs, flickerMs, cycle, charStepMs, jitterMs, triggerKey]);
 
   return (
     <span
