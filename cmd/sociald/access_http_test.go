@@ -428,4 +428,15 @@ func TestLANListenerFallbackWhenPreferredPortOccupied(t *testing.T) {
 	if st["lan_port"] == busyPort {
 		t.Fatalf("expected fallback port different from occupied %d", busyPort)
 	}
+
+	// Verify private LAN URLs are NOT flagged as publicly reachable (prevents cloud onboarding from emitting 10.x.x.x)
+	if isPubliclyReachableURL("http://10.21.151.231:4319") {
+		t.Fatal("expected 10.21.151.231 not to be marked publicly reachable")
+	}
+	if isPubliclyReachableURL("http://127.0.0.1:4319") {
+		t.Fatal("expected 127.0.0.1 not to be marked publicly reachable")
+	}
+	if !isPubliclyReachableURL("https://sample123.app.lhr.life") {
+		t.Fatal("expected public tunnel domain to be marked publicly reachable")
+	}
 }

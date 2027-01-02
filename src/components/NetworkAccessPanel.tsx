@@ -69,13 +69,17 @@ export const NetworkAccessPanel: React.FC<Props> = ({
             {network?.effective_pairing_url || 'http://127.0.0.1:4319'}
           </code>
         </div>
-        {network?.is_loopback_only ? (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--orange-soft,rgba(255,159,10,0.14))] text-[var(--orange)] text-[11px] font-medium">
-            <AlertTriangle size={11} /> 仅本机 127.0.0.1（跨机/云端 Agent 无法直连）
+        {network?.is_publicly_reachable ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--green-soft)] text-[var(--green)] text-[11px] font-medium">
+            <Check size={11} /> 公网可达
+          </span>
+        ) : network?.is_loopback_only ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-medium">
+            <AlertTriangle size={11} /> 仅本机 127.0.0.1（云端不可访问）
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--green-soft)] text-[var(--green)] text-[11px] font-medium">
-            <Check size={11} /> {network?.lan_listening ? '已开放外部监听 (0.0.0.0)' : '已配置对外接入地址'}
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-medium">
+            <AlertTriangle size={11} /> 仅局域网可达（云端 Agent 仍需公网隧道）
           </span>
         )}
       </div>

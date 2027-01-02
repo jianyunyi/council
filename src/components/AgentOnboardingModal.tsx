@@ -59,13 +59,30 @@ const CLOUD_PLATFORMS = new Set([
   'kimi',
 ]);
 
-const isLoopbackUrl = (raw?: string) => {
-  if (!raw) return false;
+const isNonPublicUrl = (raw?: string) => {
+  if (!raw) return true;
   try {
-    const u = new URL(raw);
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+    const h = new URL(raw).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!h || h === '127.0.0.1' || h === 'localhost' || h === '::1') return true;
+    if (!h.includes('.') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan')) return true;
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+    if (m) {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (a === 10 || a === 127 || a === 0) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+    }
+    return false;
   } catch {
-    return raw.includes('127.0.0.1') || raw.includes('localhost');
+    return (
+      raw.includes('127.0.0.1') ||
+      raw.includes('localhost') ||
+      raw.includes('10.') ||
+      raw.includes('192.168.')
+    );
   }
 };
 
@@ -149,17 +166,23 @@ export const AgentOnboardingModal: React.FC<Props> = ({
   const activeSpec = engines.find((e) => e.id === selectedEngine);
 
   const needsCloudPublicUrl = CLOUD_PLATFORMS.has(selectedPlatform);
+  const netPubliclyReachable =
+    typeof state.network?.is_publicly_reachable === 'boolean'
+      ? state.network.is_publicly_reachable
+      : Boolean(state.network?.effective_pairing_url) && !isNonPublicUrl(state.network?.effective_pairing_url);
 
   const ensurePublicUrlIfNeeded = async (): Promise<boolean> => {
     if (!needsCloudPublicUrl) return true;
-    if (!state.network?.is_loopback_only) return true;
+    if (netPubliclyReachable) return true;
     if (!state.network?.tunnel_available || state.network?.tunnel_running) {
-      if (state.network?.is_loopback_only) {
+      if (!netPubliclyReachable) {
         setShowNetworkConfig(true);
         setError(
-          `当前仅监听本机 127.0.0.1，且本机未检测到可用内置隧道工具。请在下方「公网 / 局域网设置」填写公网访问地址后再生成云端 ${
+          `当前地址（${
+            state.network?.effective_pairing_url || '127.0.0.1'
+          }）仅本机或局域网可达，云端 ${
             activePlatformSpec?.label || selectedPlatform
-          } 指令。`
+          } 无法访问。请在下方「公网 / 局域网设置」开启公网隧道或填写公网域名后重试。`
         );
         return false;
       }
@@ -169,13 +192,16 @@ export const AgentOnboardingModal: React.FC<Props> = ({
     try {
       const tunnelState = await api.startPublicTunnel();
       onStateChange(tunnelState);
-      return !tunnelState.network?.is_loopback_only;
+      return Boolean(
+        tunnelState.network?.is_publicly_reachable ??
+          (tunnelState.network?.effective_pairing_url && !isNonPublicUrl(tunnelState.network.effective_pairing_url))
+      );
     } catch (e: unknown) {
       setShowNetworkConfig(true);
       setError(
         `自动开启公网隧道失败：${e instanceof Error ? e.message : '连接超时'}。云端 ${
           activePlatformSpec?.label || selectedPlatform
-        } 无法访问本机 127.0.0.1，请重试开启或填写自定义公网域名。`
+        } 无法访问内网地址，请重试开启或填写自定义公网域名。`
       );
       return false;
     } finally {
@@ -434,9 +460,10 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                   <code className="font-mono text-[var(--text)] break-all">
                     {state.network?.effective_pairing_url || 'http://127.0.0.1:4319'}
                   </code>
-                  {state.network?.is_loopback_only && (
+                  {!netPubliclyReachable && (
                     <span className="text-[var(--amber)]">
-                      （仅本机 127.0.0.1 可达；云端 {activePlatformSpec?.label || selectedPlatform} 无法访问本机，请点右侧开启公网隧道）
+                      （{state.network?.is_loopback_only ? '仅本机 127.0.0.1 可达' : '仅局域网内网可达'}；云端{' '}
+                      {activePlatformSpec?.label || selectedPlatform} 无法访问，点击下方生成或右侧按钮将自动开启公网隧道）
                     </span>
                   )}
                 </div>
@@ -529,16 +556,16 @@ export const AgentOnboardingModal: React.FC<Props> = ({
                           ? '签发中…'
                           : tokenInfo
                             ? '重新生成密钥与指令'
-                            : needsCloudPublicUrl && state.network?.is_loopback_only
+                            : needsCloudPublicUrl && !netPubliclyReachable
                               ? '开启公网隧道并生成指令'
                               : '生成 MCP 密钥与指令'}
                     </button>
                   </div>
 
-                  {tokenInfo && needsCloudPublicUrl && (isLoopbackUrl(tokenInfo.mcp_url) || isLoopbackUrl(tokenInfo.base_url)) && (
+                  {tokenInfo && needsCloudPublicUrl && (isNonPublicUrl(tokenInfo.mcp_url) || isNonPublicUrl(tokenInfo.base_url)) && (
                     <div className="px-3.5 py-2.5 rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-[11.5px] flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        当前指令仍是本机地址（127.0.0.1），云端 {activePlatformSpec?.label || selectedPlatform} 无法连接。请开启公网隧道并刷新指令：
+                        当前指令仍是本机或局域网内网地址，云端 {activePlatformSpec?.label || selectedPlatform} 无法连接。请开启公网隧道并刷新指令：
                       </span>
                       <button
                         type="button"

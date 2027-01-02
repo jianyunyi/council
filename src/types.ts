@@ -382,6 +382,7 @@ export interface NetworkStatus {
   detected_lan_ips: string[];
   effective_pairing_url: string;
   is_loopback_only: boolean;
+  is_publicly_reachable?: boolean;
   tunnel_available?: boolean;
   tunnel_running?: boolean;
   tunnel_url?: string;

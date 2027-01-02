@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -183,6 +184,7 @@ func (srv *Server) networkStatus() map[string]any {
 		"detected_lan_ips":      lanIPs,
 		"effective_pairing_url": effective,
 		"is_loopback_only":      isLoopbackURL(effective),
+		"is_publicly_reachable": isPubliclyReachableURL(effective),
 		"tunnel_available":      tunnelAvailable,
 		"tunnel_running":        tunnelRunning,
 		"tunnel_url":            tunnelURL,
@@ -196,6 +198,34 @@ func isLoopbackURL(raw string) bool {
 	return strings.Contains(lower, "://127.0.0.1") ||
 		strings.Contains(lower, "://localhost") ||
 		strings.Contains(lower, "://[::1]")
+}
+
+func isPubliclyReachableURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(strings.Trim(u.Hostname(), "[]")))
+	if host == "" || isLoopbackBindHost(host) {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			return false
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return false // RFC 6598 CGNAT / Tailscale
+		}
+		return true
+	}
+	if !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") {
+		return false
+	}
+	return true
 }
 
 func (srv *Server) effectiveBaseURL(reqScheme, reqHost, fwdHost string) string {
