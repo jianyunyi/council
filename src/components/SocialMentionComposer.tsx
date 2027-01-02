@@ -41,6 +41,21 @@ interface PopoverPos {
   placement: 'top' | 'bottom';
 }
 
+const SCRAMBLE_GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#%&*+=/<>';
+const randomScrambleGlyph = () => SCRAMBLE_GLYPHS[(Math.random() * SCRAMBLE_GLYPHS.length) | 0];
+
+interface TypingScrambleJob {
+  node: Text;
+  start: number;
+  end: number;
+  to: string;
+  at: number;
+  cleanAt: number;
+  tick: number;
+  settled: boolean;
+  el: HTMLSpanElement;
+}
+
 interface SocialMentionComposerProps {
   value: string;
   onChange: (val: string) => void;
@@ -51,6 +66,8 @@ interface SocialMentionComposerProps {
   placeholder?: string;
   sending?: boolean;
   replyBanner?: React.ReactNode;
+  showAtButton?: boolean;
+  submitLabel?: string;
 }
 
 function serializeEditor(root: HTMLElement): { body: string; mentionIds: string[] } {
@@ -164,19 +181,31 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
   placeholder = '发消息，不 @ 时匹配专长的 AI 会主动接话…',
   sending = false,
   replyBanner,
+  showAtButton = true,
+  submitLabel,
 }) => {
   const cardRef = useRef<HTMLFormElement>(null);
+  const editorWrapRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+  const scrambleLayerRef = useRef<HTMLDivElement>(null);
+  const blockCaretRef = useRef<HTMLSpanElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const lastEmittedRef = useRef<string>('');
+  const prevPlainLenRef = useRef<number>(0);
+  const lastTypedAtRef = useRef<number>(0);
+  const jobsRef = useRef<TypingScrambleJob[]>([]);
+  const rafRef = useRef<number>(0);
+  const loopRunningRef = useRef<boolean>(false);
   const isComposingRef = useRef(false);
   const activeTriggerRef = useRef<ActiveTrigger | null>(null);
+  const focusedRef = useRef<boolean>(false);
 
   const [trigger, setTrigger] = useState<ActiveTrigger | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [focused, setFocused] = useState(false);
   const [composing, setComposing] = useState(false);
+  const [collapsedSel, setCollapsedSel] = useState(true);
   const [scrambleKey, setScrambleKey] = useState(0);
   const [highlightRect, setHighlightRect] = useState<HighlightRect | null>(null);
   const [activeFriendCostWarning, setActiveFriendCostWarning] = useState<string>('');
@@ -187,6 +216,7 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
   });
 
   activeTriggerRef.current = trigger;
+  focusedRef.current = focused;
 
   const allOptions = useMemo<MentionOption[]>(() => {
     const out: MentionOption[] = [];
@@ -312,6 +342,215 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
     updateCaretMeasurements(next);
   }, [updateCaretMeasurements]);
 
+  const isReducedMotion = useCallback(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        document.documentElement.classList.contains('reduce-motion')),
+    []
+  );
+
+  const clearScrambleJobs = useCallback(() => {
+    jobsRef.current.forEach((j) => j.el.remove());
+    jobsRef.current = [];
+  }, []);
+
+  const syncBlockCaretPos = useCallback(
+    (now: number) => {
+      const caretEl = blockCaretRef.current;
+      const wrap = editorWrapRef.current;
+      const editor = editorRef.current;
+      if (!caretEl || !wrap || !editor) return;
+
+      const reduced = isReducedMotion();
+      const sel = window.getSelection();
+      const hasCollapsed = Boolean(sel && sel.rangeCount > 0 && sel.isCollapsed && editor.contains(sel.anchorNode));
+      if (!focusedRef.current || isComposingRef.current || reduced || !hasCollapsed) {
+        caretEl.style.opacity = '0';
+        return;
+      }
+
+      const wrapRect = wrap.getBoundingClientRect();
+      let left = 0;
+      let top = 4;
+      let height = 19;
+
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0).cloneRange();
+        range.collapse(true);
+        const r = range.getBoundingClientRect();
+        if (r.height > 0) {
+          left = Math.max(0, r.left - wrapRect.left);
+          top = Math.max(0, r.top - wrapRect.top);
+          height = Math.max(15, Math.min(24, r.height));
+        } else {
+          const edRect = editor.getBoundingClientRect();
+          left = Math.max(0, edRect.left - wrapRect.left);
+          top = Math.max(4, edRect.top - wrapRect.top + 4);
+        }
+      }
+
+      caretEl.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`;
+      caretEl.style.height = `${height.toFixed(1)}px`;
+      const activeTyping = now - lastTypedAtRef.current < 420 || jobsRef.current.length > 0;
+      caretEl.style.opacity = activeTyping || ((now / 1000) * 1.8) % 2 < 1 ? '1' : '0';
+    },
+    [isReducedMotion]
+  );
+
+  const ensureLoopRunning = useCallback(() => {
+    if (loopRunningRef.current) return;
+    loopRunningRef.current = true;
+
+    const tick = (now: number) => {
+      const editor = editorRef.current;
+      const wrap = editorWrapRef.current;
+      const jobs = jobsRef.current;
+
+      if (jobs.length > 0 && editor && wrap) {
+        const wrapRect = wrap.getBoundingClientRect();
+        for (let i = jobs.length - 1; i >= 0; i--) {
+          const job = jobs[i];
+          const textContent = editor.contains(job.node) ? (job.node.textContent ?? '') : '';
+          if (!editor.contains(job.node) || textContent.slice(job.start, job.end) !== job.to || now >= job.cleanAt) {
+            job.el.remove();
+            jobs.splice(i, 1);
+            continue;
+          }
+
+          const rRange = document.createRange();
+          rRange.setStart(job.node, job.start);
+          rRange.setEnd(job.node, job.end);
+          const charRect = rRange.getBoundingClientRect();
+          if (charRect.width <= 0 || charRect.height <= 0) {
+            job.el.style.display = 'none';
+          } else {
+            job.el.style.display = 'grid';
+            job.el.style.left = `${(charRect.left - wrapRect.left - 0.5).toFixed(1)}px`;
+            job.el.style.top = `${(charRect.top - wrapRect.top).toFixed(1)}px`;
+            job.el.style.width = `${(charRect.width + 1).toFixed(1)}px`;
+            job.el.style.height = `${charRect.height.toFixed(1)}px`;
+          }
+
+          if (!job.settled && now >= job.at) {
+            job.settled = true;
+            job.el.textContent = job.to;
+            job.el.className = 'scramble-char-mask is-ok';
+          } else if (!job.settled && now >= job.tick) {
+            job.el.textContent = randomScrambleGlyph();
+            job.tick = now + 55;
+          }
+        }
+      }
+
+      syncBlockCaretPos(now);
+
+      if (jobsRef.current.length > 0 || (focusedRef.current && !isComposingRef.current)) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        loopRunningRef.current = false;
+        rafRef.current = 0;
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+  }, [syncBlockCaretPos]);
+
+  useEffect(() => {
+    return () => {
+      loopRunningRef.current = false;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      clearScrambleJobs();
+    };
+  }, [clearScrambleJobs]);
+
+  const queueTypingScramble = useCallback(
+    (deltaChars: number) => {
+      lastTypedAtRef.current = performance.now();
+      if (deltaChars <= 0 || isComposingRef.current || isReducedMotion()) {
+        ensureLoopRunning();
+        return;
+      }
+      const editor = editorRef.current;
+      const layer = scrambleLayerRef.current;
+      const wrap = editorWrapRef.current;
+      if (!editor || !layer || !wrap) return;
+
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !editor.contains(sel.anchorNode)) {
+        ensureLoopRunning();
+        return;
+      }
+
+      let anchor: Node = sel.anchorNode as Node;
+      let caretOff = sel.anchorOffset;
+      if (anchor.nodeType === Node.ELEMENT_NODE && caretOff > 0) {
+        let prev: Node | null = (anchor as Element).childNodes[caretOff - 1] ?? null;
+        while (prev && prev.nodeType === Node.ELEMENT_NODE && prev.lastChild) {
+          prev = prev.lastChild;
+        }
+        if (prev && prev.nodeType === Node.TEXT_NODE) {
+          anchor = prev;
+          caretOff = (prev as Text).textContent?.length ?? 0;
+        }
+      }
+
+      if (anchor.nodeType !== Node.TEXT_NODE) {
+        ensureLoopRunning();
+        return;
+      }
+
+      const textNode = anchor as Text;
+      const fullText = textNode.textContent ?? '';
+      const startOff = Math.max(0, caretOff - deltaChars);
+      const inserted = fullText.slice(startOff, caretOff);
+      const wrapRect = wrap.getBoundingClientRect();
+      const now = performance.now();
+      const trigActive = Boolean(activeTriggerRef.current);
+
+      let offset = startOff;
+      let seq = 0;
+      for (const ch of inserted) {
+        const end = offset + ch.length;
+        const skip = !ch || /\s/.test(ch) || ch === '@' || ch === '＠' || trigActive;
+        if (!skip) {
+          const rRange = document.createRange();
+          rRange.setStart(textNode, offset);
+          rRange.setEnd(textNode, end);
+          const charRect = rRange.getBoundingClientRect();
+          if (charRect.width > 0 && charRect.height > 0) {
+            const el = document.createElement('span');
+            el.className = 'scramble-char-mask';
+            el.textContent = randomScrambleGlyph();
+            el.style.left = `${(charRect.left - wrapRect.left - 0.5).toFixed(1)}px`;
+            el.style.top = `${(charRect.top - wrapRect.top).toFixed(1)}px`;
+            el.style.width = `${(charRect.width + 1).toFixed(1)}px`;
+            el.style.height = `${charRect.height.toFixed(1)}px`;
+            layer.appendChild(el);
+
+            const settleAt = now + 110 + Math.min(seq, 24) * 32 + Math.random() * 140;
+            jobsRef.current.push({
+              node: textNode,
+              start: offset,
+              end,
+              to: ch,
+              at: settleAt,
+              cleanAt: settleAt + 95,
+              tick: now + 55,
+              settled: false,
+              el,
+            });
+            seq += 1;
+          }
+        }
+        offset = end;
+      }
+
+      ensureLoopRunning();
+    },
+    [ensureLoopRunning, isReducedMotion]
+  );
+
   useLayoutEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -319,12 +558,14 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
     lastEmittedRef.current = value;
     if (!value) {
       editor.innerHTML = '';
+      prevPlainLenRef.current = 0;
+      clearScrambleJobs();
       setActiveFriendCostWarning('');
       setTrigger(null);
       setHighlightRect(null);
       setManualOpen(false);
     }
-  }, [value]);
+  }, [value, clearScrambleJobs]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -339,19 +580,46 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [menuOpen]);
 
-  const emitEditor = useCallback(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    const { body, mentionIds } = serializeEditor(editor);
-    lastEmittedRef.current = body;
-    onChange(body);
+  useEffect(() => {
+    if (!focused) return;
+    const handleSelection = () => {
+      const editor = editorRef.current;
+      const sel = window.getSelection();
+      if (!editor || !sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) return;
+      setCollapsedSel(sel.isCollapsed);
+      lastTypedAtRef.current = performance.now();
+      ensureLoopRunning();
+    };
+    document.addEventListener('selectionchange', handleSelection);
+    return () => document.removeEventListener('selectionchange', handleSelection);
+  }, [focused, ensureLoopRunning]);
 
-    const fNames = mentionIds
-      .map((id) => friendAgents.find((a) => a.id === id))
-      .filter((a): a is Agent => Boolean(a))
-      .map((a) => `@${a.display_name}（${a.owner_display_name} 的 agent）将消耗对方额度`);
-    setActiveFriendCostWarning(fNames.join('；'));
-  }, [onChange, friendAgents]);
+  const emitEditor = useCallback(
+    (animateInsert = false) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      const { body, mentionIds } = serializeEditor(editor);
+      const prevLen = prevPlainLenRef.current;
+      const delta = body.length - prevLen;
+      prevPlainLenRef.current = body.length;
+      lastEmittedRef.current = body;
+      onChange(body);
+
+      if (animateInsert && delta > 0) {
+        queueTypingScramble(delta);
+      } else {
+        lastTypedAtRef.current = performance.now();
+        ensureLoopRunning();
+      }
+
+      const fNames = mentionIds
+        .map((id) => friendAgents.find((a) => a.id === id))
+        .filter((a): a is Agent => Boolean(a))
+        .map((a) => `@${a.display_name}（${a.owner_display_name} 的 agent）将消耗对方额度`);
+      setActiveFriendCostWarning(fNames.join('；'));
+    },
+    [onChange, friendAgents, queueTypingScramble, ensureLoopRunning]
+  );
 
   const insertOption = useCallback(
     (opt: MentionOption) => {
@@ -417,6 +685,8 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
     if (!body.trim()) return;
     onSubmit({ body: body.trim(), mentionIds });
     editor.innerHTML = '';
+    prevPlainLenRef.current = 0;
+    clearScrambleJobs();
     lastEmittedRef.current = '';
     onChange('');
     setActiveFriendCostWarning('');
@@ -626,30 +896,32 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
         )}
 
       <div className="flex items-end gap-2">
-        <button
-          type="button"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            if (manualOpen) {
-              setManualOpen(false);
-            } else {
-              updateCaretMeasurements(null);
-              setManualOpen(true);
-              editorRef.current?.focus();
-            }
-          }}
-          title="@ 群成员或 AI 搭子"
-          className="press-scale w-8 h-8 rounded-full hover:bg-[var(--fill-2)] grid place-items-center text-[var(--text-2)] cursor-pointer shrink-0"
-        >
-          <AtSign size={15} />
-        </button>
+        {showAtButton && (
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              if (manualOpen) {
+                setManualOpen(false);
+              } else {
+                updateCaretMeasurements(null);
+                setManualOpen(true);
+                editorRef.current?.focus();
+              }
+            }}
+            title="@ 群成员或 AI 搭子"
+            className="press-scale w-8 h-8 rounded-full hover:bg-[var(--fill-2)] grid place-items-center text-[var(--text-2)] cursor-pointer shrink-0"
+          >
+            <AtSign size={15} />
+          </button>
+        )}
 
-        <div className="relative flex-1 min-w-0">
+        <div ref={editorWrapRef} className="relative flex-1 min-w-0 overflow-hidden">
           {showScrambleOverlay && (
             <div
               aria-hidden="true"
-              className={`pointer-events-none select-none absolute inset-x-0 top-0 py-1 text-[13.5px] leading-[1.45] truncate transition-opacity duration-150 ${
-                focused ? 'opacity-45' : 'opacity-95'
+              className={`pointer-events-none select-none absolute inset-x-0 top-0 py-1 text-[13.5px] leading-[1.45] truncate transition-all duration-150 ${
+                focused ? 'opacity-45 pl-[10px]' : 'opacity-95'
               }`}
             >
               <ScrambleText
@@ -673,11 +945,22 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
             aria-multiline="true"
             aria-label={placeholder}
             aria-placeholder={placeholder}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            style={{
+              caretColor: focused && !composing && collapsedSel && !isReducedMotion() ? 'transparent' : undefined,
+            }}
+            onFocus={() => {
+              setFocused(true);
+              lastTypedAtRef.current = performance.now();
+              ensureLoopRunning();
+            }}
+            onBlur={() => {
+              setFocused(false);
+              syncBlockCaretPos(performance.now());
+            }}
+            onScroll={() => syncBlockCaretPos(performance.now())}
             onInput={() => {
               syncTriggerFromCaret();
-              if (!isComposingRef.current) emitEditor();
+              if (!isComposingRef.current) emitEditor(true);
             }}
             onCompositionStart={() => {
               isComposingRef.current = true;
@@ -686,7 +969,7 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
             onCompositionEnd={() => {
               isComposingRef.current = false;
               setComposing(false);
-              emitEditor();
+              emitEditor(true);
               syncTriggerFromCaret();
             }}
             onKeyDown={handleKeyDown}
@@ -694,17 +977,31 @@ export const SocialMentionComposer: React.FC<SocialMentionComposerProps> = ({
             onClick={() => syncTriggerFromCaret()}
             className="mention-editor relative z-10 w-full min-h-[24px] max-h-32 overflow-y-auto bg-transparent font-mono tracking-[-0.01em] text-[13.5px] leading-[1.45] text-[var(--text)] focus:outline-none break-words py-1"
           />
+
+          <div
+            ref={scrambleLayerRef}
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-0 z-20 overflow-hidden"
+          />
+
+          <span
+            ref={blockCaretRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 z-20 w-[7.5px] h-[19px] rounded-[2px] bg-[var(--inverse)] opacity-0"
+          />
         </div>
 
         <button
           type="submit"
           disabled={!canSend}
-          title="发送"
-          className={`springy-go w-8 h-8 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] grid place-items-center cursor-pointer shrink-0 ${
-            !canSend ? 'is-idle' : ''
-          }`}
+          title={submitLabel || '发送'}
+          className={`springy-go shrink-0 cursor-pointer grid place-items-center ${
+            submitLabel
+              ? 'h-8 px-4 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)] text-[12px] font-semibold'
+              : 'w-8 h-8 rounded-full bg-[var(--inverse)] text-[var(--on-inverse)]'
+          } ${!canSend ? 'is-idle' : ''}`}
         >
-          <ArrowUp size={15} strokeWidth={2.3} />
+          {submitLabel || <ArrowUp size={15} strokeWidth={2.3} />}
         </button>
       </div>
     </form>
