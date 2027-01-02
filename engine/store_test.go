@@ -448,4 +448,10 @@ func TestDailyBudgetZeroMeansUnlimited(t *testing.T) {
 	if _, _, err := st.SendAgentMessage(capDM.ID, capped.ID, hum.ID, "user", "解锁后可继续回复", "", nil, 5000, false, false, now); err != nil {
 		t.Fatalf("expected agent unlocked by daily_limit=0 to send: %v", err)
 	}
+
+	// 3. TestAgentConnection recognizes self-connected platforms like muse without "未知引擎" error
+	museReply, museDialect, _, _, err := TestAgentConnection(context.Background(), "muse", "", "muse", "")
+	if err != nil || !strings.Contains(museReply, "Muse") || museDialect == "" {
+		t.Fatalf("expected muse self-connect test to succeed with informative message, got reply=%q dialect=%q err=%v", museReply, museDialect, err)
+	}
 }

@@ -432,11 +432,16 @@ export const MeView: React.FC<Props> = ({
                                 className="w-full"
                                 options={
                                   engines.length > 0
-                                    ? engines.map((e) => ({
-                                        value: e.id,
-                                        label: e.label,
-                                        badge: e.detected ? '就绪' : undefined,
-                                      }))
+                                    ? [
+                                        ...(!engines.some((e) => e.id === ag.engine)
+                                          ? [{ value: ag.engine, label: `${ag.engine}（自连接平台）` }]
+                                          : []),
+                                        ...engines.map((e) => ({
+                                          value: e.id,
+                                          label: e.label,
+                                          badge: e.detected ? '就绪' : undefined,
+                                        })),
+                                      ]
                                     : [{ value: ag.engine, label: ag.engine }]
                                 }
                               />

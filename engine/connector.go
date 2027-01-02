@@ -323,6 +323,12 @@ func TestAgentConnection(ctx context.Context, engineID, rawBase, modelLabel, api
 			return "", sp.Protocol, latencyMs, 0, fmt.Errorf("未探测到本机 %s CLI 或登录目录，可在下方填写模型 API Endpoint 连接", sp.Label)
 		}
 	}
+	normPlat := NormalizePlatform(engineID)
+	for _, ps := range DefaultPlatforms() {
+		if ps.ID == normPlat || strings.EqualFold(ps.ID, engineID) {
+			return fmt.Sprintf("「%s」为外部自连接平台（%s）；如需由本应用直连大模型回复，可点击「改走自定义 API Endpoint」或切换引擎", ps.Label, ps.StatusBadge), ps.Category, latencyMs, 0, nil
+		}
+	}
 	return "", "", 0, 0, fmt.Errorf("未知引擎：%s", engineID)
 }
 

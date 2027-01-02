@@ -54,7 +54,8 @@ export const ModelConnectionFields: React.FC<Props> = ({
 
   const isApiEngine = engine === 'openai-compatible';
   const isCustomAcp = engine === 'custom-acp';
-  const showHttpFields = isApiEngine || (Boolean(spec?.supports_endpoint) && !isCustomAcp && showCustomApiForCli);
+  const supportsHttpApi = isApiEngine || (!isCustomAcp && (spec ? Boolean(spec.supports_endpoint) : true));
+  const showHttpFields = isApiEngine || (supportsHttpApi && showCustomApiForCli);
 
   const activePreset = useMemo(
     () => API_PROVIDER_PRESETS.find((p) => p.id === selectedPresetId),
@@ -195,13 +196,13 @@ export const ModelConnectionFields: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {!isApiEngine && !isCustomAcp && spec?.supports_endpoint && (
+          {!isApiEngine && !isCustomAcp && supportsHttpApi && (
             <button
               type="button"
               onClick={() => setShowCustomApiForCli((v) => !v)}
               className="text-[11.5px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
             >
-              {showCustomApiForCli ? '改回本机 CLI 直连' : '改走自定义 API Endpoint'}
+              {showCustomApiForCli ? '改回自连接 / CLI 模式' : '改走自定义 API Endpoint'}
             </button>
           )}
           <button

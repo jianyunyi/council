@@ -359,7 +359,7 @@ func (s *Store) IsSelfConnectedAgent(agentID string) (isSelf bool, ownerID strin
 	if ag == nil {
 		return false, ""
 	}
-	return ag.ConnectionMode == ConnectionModeSelf, ag.OwnerHumanID
+	return ag.ConnectionMode == ConnectionModeSelf && strings.TrimSpace(ag.EndpointURL) == "", ag.OwnerHumanID
 }
 
 func (s *Store) SwitchCurrentHuman(humanID string, now time.Time) (*Human, error) {
@@ -1478,9 +1478,9 @@ func (s *Store) SendHumanMessage(convID, senderHumanID, body, replyToID string, 
 		}
 	}
 	triggered := s.determineTriggeredLocked(convID, filteredMentions, replyToAgentID, body, now)
-	// Enqueue inbox items for online Mode A (self-connected) agents triggered by this message (§3.5 / §8)
+	// Enqueue inbox items for online Mode A (self-connected without direct API override) agents triggered by this message (§3.5 / §8)
 	for _, trigAgID := range triggered {
-		if ag := s.Agents[trigAgID]; ag != nil && ag.ConnectionMode == ConnectionModeSelf {
+		if ag := s.Agents[trigAgID]; ag != nil && ag.ConnectionMode == ConnectionModeSelf && strings.TrimSpace(ag.EndpointURL) == "" {
 			trigType := "mention"
 			if conv.Type == ConvDMAgent {
 				trigType = "dm"
